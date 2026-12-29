@@ -1,0 +1,30 @@
+#!/bin/sh
+[ "$$" = 1 ] && [ -f /mod/virtio-gpu.ko ] || exit 1
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t proc none /proc
+mount -t sysfs none /sys
+mount -t devtmpfs none /dev
+insmod /mod/virtio_dma_buf.ko
+insmod /mod/virtio-gpu.ko
+insmod /mod/virtio_input.ko
+mount -t tmpfs none /root
+cp -a /files/. /root/
+cd /root || exit 1
+mkdir -p usr dev proc sys run root var/lib/dbus var/tmp var/cache var/log tmp home/qa opt etc/xdg
+mount -t squashfs -o ro /dev/vda /root/usr || poweroff -f
+mkdir -p dbus-services
+cp usr/share/dbus-1/system-services/org.freedesktop.login1.service dbus-services/
+mount -o bind dbus-services usr/share/dbus-1/system-services
+for t in bin sbin lib lib64;do ln -s usr/$t $t;done
+ln -s /usr/lib/os-release etc/os-release
+ln -s /run var/run
+ln -s /etc/machine-id var/lib/dbus/machine-id
+touch etc/machine-id etc/fstab
+chmod 1777 tmp var/tmp
+chown 1000:1000 /dev/ttyS0
+chown 1000:1000 home/qa
+chroot /root /usr/sbin/ldconfig 2>/dev/null
+cd /
+for d in proc sys dev;do mount --move /$d /root/$d;done
+exec switch_root /root /lib/systemd/systemd

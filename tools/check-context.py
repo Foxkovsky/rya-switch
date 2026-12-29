@@ -194,6 +194,14 @@ def fixture():
         cli("remove", "exceptions", selector)
         boundary("ghbdtn", "привет ")
     print("GTK — исключения по пути, каталогу и ID, неполное совпадение, all, auto, удаление", flush=True)
+    # The exception scenarios above finish in RU. Start the password test
+    # with a confirmed EN source for its synthetic English keystrokes.
+    if os.environ["GDK_BACKEND"] == "wayland":
+        settle(lambda: desk.cinnamon_source() == "ru")
+        cli("put", "hotkeys", "switch", "<Control>q")
+        key("q")
+        settle(lambda: desk.cinnamon_source() == "us")
+        cli("remove", "hotkeys", "switch")
     cli("set", "learning", "true")
     cli("diary", "enable")
     cli("history", "enable")

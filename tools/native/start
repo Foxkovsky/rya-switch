@@ -1,0 +1,29 @@
+#!/bin/bash
+set -eu
+[[ $UID == 1000 && $HOME == /home/qa && -z ${DISPLAY:-} && -f /test/guest.py ]]
+exec >/dev/ttyS0 2>&1
+trap 'touch /tmp/done' EXIT
+export GSETTINGS_BACKEND=keyfile LIBGL_ALWAYS_SOFTWARE=1 NO_AT_BRIDGE=1 XDG_DATA_DIRS=/usr/share
+export XDG_CONFIG_DIRS=/etc/xdg GIO_USE_VFS=local GIO_USE_VOLUME_MONITOR=unix
+cd "$HOME"
+for name in enabled-applets enabled-extensions enabled-desklets; do
+    gsettings set org.cinnamon "$name" "[]"
+done
+gsettings set org.cinnamon.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'ru')]"
+udevadm settle --timeout=6
+sleep 1
+cinnamon --wayland --display-server --no-x11 --sm-disable &
+pid=$!
+for i in {1..40}; do
+    kill -0 "$pid"
+    if test -S "$XDG_RUNTIME_DIR/wayland-0" && busctl --timeout=2 --address="$DBUS_SESSION_BUS_ADDRESS" \
+            call org.Cinnamon /org/Cinnamon org.Cinnamon GetInputSources; then
+        echo 'CINNAMON UP'
+        break
+    fi
+    sleep .2
+done
+export WAYLAND_DISPLAY=wayland-0 GDK_BACKEND=wayland
+sleep 4
+python3 -B /test/package/install.py install
+python3 -u -B /test/guest.py
