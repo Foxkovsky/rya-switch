@@ -1,0 +1,193 @@
+id	category	layout	prefix	typed	expected	next_layout
+0231b194f9	mixed	RU	Menu 	Документы	Документы	RU
+02e979f858	word	RU		ьфклуе	market	EN
+02f2ba278e	name	RU		Ольга	Ольга	RU
+04c5e1e87e	word	RU		солнце	солнце	RU
+07bd8027e8	short	RU		вщп	dog	EN
+0a197ec6f3	command	RU	ls 	Шаблоны	Шаблоны	RU
+0d3911e97c	number	RU		2,71	2,71	RU
+0de926268d	name	EN		Hjvfy	Роман	RU
+0f04fab8f7	word	EN		point	point	EN
+13fd1c4065	url	EN		https://demo.test/start	https://demo.test/start	EN
+16ccc3cd63	word	EN		empty	empty	EN
+16e836e692	punctuation	EN		done.	done.	EN
+180f03323b	short	EN		rjn	кот	RU
+18fc0c4b64	short	RU		да	да	RU
+1aa068fe93	word	EN		after	after	EN
+1adbecbf65	command	EN	git 	status	status	EN
+1b09dab037	word	RU		ыефешщт	station	EN
+1d0ee015ef	word	RU		чайник	чайник	RU
+1ea18c95e9	word	EN		bicycle	bicycle	EN
+1f5a56f696	short	EN		big	big	EN
+208c4c11b6	word	RU		кнопка	кнопка	RU
+208f664587	punctuation	RU		Осторожно!	Осторожно!	RU
+20a316d381	word	EN		morning	morning	EN
+22918318f0	short	RU		он	он	RU
+22f9fc4dcc	word	EN		djghjc	вопрос	RU
+230f9c4ec4	word	EN		jndtn	ответ	RU
+233b44535c	word	RU		афьшдн	family	EN
+26dd4cb56f	word	EN		gjujlf	погода	RU
+28cd8d5414	url	RU	https://unit.test/	товар	товар	RU
+297603a5ad	word	RU		дверь	дверь	RU
+2a1e22a56d	word	RU		экран	экран	RU
+2aa6c6129b	url	RU	https://sample.test/	курс	курс	RU
+2b013dcc1f	mixed	EN	Система 	Linux	Linux	EN
+2bec68ce45	mixed	EN	Name 	<jhbc	Борис	RU
+2ee97643ef	number	RU		06:12	06:12	RU
+30b268adba	word	EN		data	data	EN
+3149d23536	name	EN		Fyyf	Анна	RU
+33696cb771	email	RU	info@	липа.тест	липа.тест	RU
+36b2d260d5	command	EN	cargo 	test	test	EN
+36bce463f2	word	RU		рщгыу	house	EN
+37a35e8568	word	EN		circle	circle	EN
+3a658fc8da	email	EN		help@example.test	help@example.test	EN
+3ac28cebfe	name	RU		Москва	Москва	RU
+3b739411df	word	EN		ujhjl	город	RU
+3d119fb87d	command	RU	cd 	Работа	Работа	RU
+3fd33f7a6f	name	RU		Офьуы	James	EN
+401c373a01	email	EN		beta@unit.test	beta@unit.test	EN
+41054745bb	code	EN		foo_bar	foo_bar	EN
+412cd261b4	word	EN		ghfplybr	праздник	RU
+41a2e855d9	email	RU	mail@	узел.тест	узел.тест	RU
+41ca34b7c4	punctuation	RU		(устно)	(устно)	RU
+42b7868df3	word	RU		зшсегку	picture	EN
+42c7c68a78	code	EN		user.id	user.id	EN
+4402ecbc06	mixed	EN	Учим 	Python	Python	EN
+44af618925	word	RU		радуга	радуга	RU
+44da4fbf19	url	EN		https://example.test/doc	https://example.test/doc	EN
+461562c9d0	word	RU		озеро	озеро	RU
+482f745544	word	EN		hfcrkflrf	раскладка	RU
+4a40a70929	short	RU		мы	мы	RU
+4bb0667adf	short	EN		we	we	EN
+4f029cc3bc	word	EN		gbcmvj	письмо	RU
+4f07ca4a5a	mixed	RU	Команда 	Ыфму	Save	EN
+51d4b8b191	word	RU		фшкзщке	airport	EN
+554dc7ef90	word	RU		книга	книга	RU
+566a88320f	mixed	RU	Open 	Файл	Файл	RU
+56846c4075	word	EN		listen	listen	EN
+56d917dcfc	number	EN		2028-07-14	2028-07-14	EN
+56ffba7fb6	name	EN		Alex	Alex	EN
+577bcdc4b8	word	EN		window	window	EN
+58cfc0640c	command	EN	echo 	ok	ok	EN
+599ddbe04e	word	RU		екфмуд	travel	EN
+5aa426444f	punctuation	EN		ready,	ready,	EN
+5ae5793b12	word	RU		цветок	цветок	RU
+5bc1c29c23	word	RU		школа	школа	RU
+5c34b95fe4	mixed	RU	City 	Пермь	Пермь	RU
+5c7547de1b	word	EN		cgfcb,j	спасибо	RU
+5d4d61bad1	word	RU		слово	слово	RU
+60b4128154	word	RU		мягкий	мягкий	RU
+60efb7fd71	word	RU		руддщ	hello	EN
+611292a9c5	code	RU		объект.вид	объект.вид	RU
+647ca3213c	code	EN		n+=2;	n+=2;	EN
+68faec1094	word	RU		пфквут	garden	EN
+695d2795e8	short	RU		сфе	cat	EN
+6a6dada6b7	punctuation	EN		Careful!	Careful!	EN
+6fa37540e8	short	EN		vbh	мир	RU
+6fa776edd4	mixed	RU	Слово 	здуфыу	please	EN
+706e008059	name	RU		Павел	Павел	RU
+70e568bf78	name	EN		Stella	Stella	EN
+71e3600997	email	EN		mailbox@sample.test	mailbox@sample.test	EN
+71f0082062	word	EN		bright	bright	EN
+73ea9bccfb	word	EN		book	book	EN
+74669e9df4	word	EN		rfhnbyrf	картинка	RU
+75a3e733f2	word	EN		coffee	coffee	EN
+765e2f87b6	word	EN		pfdnhf	завтра	RU
+779aa36a94	name	EN		Marta	Marta	EN
+77b8e53ce5	url	RU	https://example.test/	тема	тема	RU
+77e2218477	word	EN		gjlfhjr	подарок	RU
+7c6bf97044	name	RU		Ирина	Ирина	RU
+7ed8c1bc23	punctuation	EN		(almost)	(almost)	EN
+7f4cb56002	name	EN		>kbz	Юлия	RU
+804fc0cdaa	mixed	EN	Кнопка 	Apply	Apply	EN
+80a14632f5	word	EN		close	close	EN
+827f7627af	word	EN		answer	answer	EN
+8492e521df	word	EN		vfibyf	машина	RU
+84a3deaf59	word	RU		цщкдв	world	EN
+86d9044fff	number	EN		08:35	08:35	EN
+870a2e294b	code	RU		раздел.каталог	раздел.каталог	RU
+87f118f3d8	punctuation	RU		конец.	конец.	RU
+883caf9231	word	RU		сигнал	сигнал	RU
+88654e54bc	email	RU	ящик@	сайт.тест	сайт.тест	RU
+889a94d607	mixed	EN	Type 	gj;fkeqcnf	пожалуйста	RU
+8b87444e05	name	RU		София	София	RU
+8c4eaca2fe	word	RU		лунищфкв	keyboard	EN
+8cae1e5ade	word	RU		цуферук	weather	EN
+8eb1621922	punctuation	RU		вперёд,	вперёд,	RU
+8f00c77e0a	word	RU		ещвфн	today	EN
+8f38f3d7fd	code	EN	let 	count=42;	count=42;	EN
+903635b77e	word	EN		flower	flower	EN
+932549db38	name	RU		Максим	Максим	RU
+93d99fbdf8	word	RU		осень	осень	RU
+94b99170ea	word	RU		зущзду	people	EN
+970c261c18	email	RU	веб@	край.тест	край.тест	RU
+978976b657	name	EN		Paris	Paris	EN
+979d6612fc	word	RU		быстро	быстро	RU
+97dca233d7	word	EN		chicken	chicken	EN
+983de3ea83	word	RU		ыгььук	summer	EN
+9a3a4fbd2b	word	EN		xtkjdtr	человек	RU
+9ac0574825	word	EN		ljv	дом	RU
+9b6647490c	short	EN		red	red	EN
+9b9055203a	word	RU		ьуыыфпу	message	EN
+9cd688cb82	code	RU	let 	номер=7	номер=7	RU
+9d5ccab115	word	RU		щаашсу	office	EN
+9fd3a036bc	word	RU		дерево	дерево	RU
+9fea1be12b	command	RU	echo 	Салют	Салют	RU
+a1997427dd	word	RU		поле	поле	RU
+a210b07f4d	word	EN		model	model	EN
+a26327fe38	word	RU		цуулутв	weekend	EN
+a2cd6e77c4	ambiguous	RU		рук	рук	RU
+a3839db0e1	word	EN		vepsrf	музыка	RU
+a8ec804907	number	EN		3.14	3.14	EN
+ad28f18ef9	word	RU		дфтпгфпу	language	EN
+adb496a4c6	email	EN		dev@inbox.test	dev@inbox.test	EN
+afc5b1fc30	punctuation	RU		Точно?	Точно?	RU
+b31621d64e	number	RU		15%	15%	RU
+b4bb0b95f2	word	EN		ekbwf	улица	RU
+b506a65e12	command	RU	mkdir 	Чертежи	Чертежи	RU
+b5ec4c63ac	command	EN	ls 	-la	-la	EN
+b8ff187e3c	mixed	RU	Имя 	Кщиуке	Robert	EN
+bf1c79ff65	code	RU		цена_заказа	цена_заказа	RU
+bf9a8dae15	name	RU		Фдшсу	Alice	EN
+c1c6461b29	word	RU		нуддщц	yellow	EN
+c32d8699e1	name	RU		Дутф	Lena	EN
+c60274f0bc	word	EN		ghbdtn	привет	RU
+c72479be1f	mixed	RU	Check 	Итог	Итог	RU
+c889c947bf	word	RU		велосипед	велосипед	RU
+c8aa52c380	word	RU		ручка	ручка	RU
+ca10d9e0ac	word	EN		rkfdbfnehf	клавиатура	RU
+cae4e2aee7	word	RU		вечер	вечер	RU
+d06e75e3e0	number	RU		17.11.2025	17.11.2025	RU
+d1b45e8431	word	RU		успех	успех	RU
+d2e67a2593	number	EN		250%	250%	EN
+d7bd2311ee	word	RU		сщьзгеук	computer	EN
+d99eec7be6	mixed	EN	Word 	hextq	ручей	RU
+dbde71c059	word	EN		ldb;tybt	движение	RU
+dd89dfa006	word	EN		network	network	EN
+deaef9df21	url	RU	https://demo.test/	буквы	буквы	RU
+dedbf163af	word	RU		окно	окно	RU
+e2ff3e621a	word	RU		акшутв	friend	EN
+e422dfdb38	word	RU		ещьщккщц	tomorrow	EN
+e6bd111744	word	EN		notebook	notebook	EN
+e752c9a6f3	word	EN		enhj	утро	RU
+e79c24c775	word	EN		learn	learn	EN
+e81512ca26	word	EN		blue	blue	EN
+e8dbc2e912	word	EN		ghbvth	пример	RU
+e95ceedd24	mixed	EN	Нажми 	Escape	Escape	EN
+eb030a0f39	word	EN		river	river	EN
+ecc1778ad4	word	EN		ctvmz	семья	RU
+eded6c680a	word	RU		дуыыщт	lesson	EN
+f1fce63412	short	EN		by	by	EN
+f2b41f1dc2	short	RU		нет	нет	RU
+f3812b75ad	word	EN		`krf	ёлка	RU
+f3f4acf153	ambiguous	EN		her	her	EN
+f4ebe41b04	word	RU		мастер	мастер	RU
+f4f220de10	word	EN		pencil	pencil	EN
+f6ac63a9fe	name	EN		Maya	Maya	EN
+f86fac1dce	url	EN		https://sample.test/rust	https://sample.test/rust	EN
+f8724af516	word	EN		desk	desk	EN
+fb71a996f2	url	EN		https://local.test/home	https://local.test/home	EN
+fbfcb02c0c	punctuation	EN		Sure?	Sure?	EN
+fc2162ad28	word	RU		бумага	бумага	RU
+fdc11949c7	name	EN		Mark	Mark	EN
+ff5bbe968f	word	EN		bynthytn	интернет	RU
