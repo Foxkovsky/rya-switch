@@ -1,5 +1,7 @@
-//! A local test field, not a global input method. No profile, clipboard or device reads.
+//! Shared text decisions for the editor, CLI and settings. The caller supplies all input.
 use crate::config::Config;
+
+mod recognition;
 
 // Physical keys from the number row through the bottom row, unshifted then shifted.
 const US: &str = concat!(
@@ -18,15 +20,6 @@ const RU_MAC: &str = concat!(
     "<1234567890-=йцукенгшщзхъёфывапролджэячсмитьбю/",
     ">!\"№%:,.;()_+ЙЦУКЕНГШЩЗХЪЁФЫВАПРОЛДЖЭЯЧСМИТЬБЮ?"
 );
-// Deliberately small vocabulary for trying the settings without a trained recognizer.
-// Unknown and ambiguous words are left intact. No reference or evaluation data is loaded.
-const WORDS: &str = "привет здравствуйте доброе утро добрый день вечер ночь спасибо пожалуйста
-    как дела хорошо можно здесь сегодня завтра вчера пока мир приветствую это тест пример
-    проверка раскладки раскладка текст клавиатура работа работает письмо команда слово
-    добро пожаловать новый год всем приветик русский английский язык сообщение
-    hello hi world good morning evening night welcome thanks thank please today tomorrow
-    yesterday goodbye how are you fine test example text keyboard layout switch language
-    russian english message work linux window computer new year";
 
 fn convert(cfg: &Config, input: &str, from: &str) -> String {
     let ru = if cfg.get("layout-ru") == "ru_mac" {
@@ -102,34 +95,43 @@ fn entry<'a>(cfg: &'a Config, list: &str, word: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-fn token(cfg: &Config, word: &str, layout: &mut &'static str) -> String {
-    let rule = entry(cfg, "rules", word);
+fn token(cfg: &Config, part: &str, layout: &mut &'static str) -> String {
+    let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+    let suffix = &part[word.len()..];
+    let rule = cfg.rule(word);
     if rule == Some("keep") {
-        return word.to_owned();
+        return part.to_owned();
     }
     let source = direction(word, layout);
     let converted = convert(cfg, word, source);
     if cfg.enabled("expand") {
         if let Some(text) = entry(cfg, "expansions", word) {
-            return text.to_owned();
+            return format!("{text}{suffix}");
         }
         if let Some(text) = entry(cfg, "expansions", &converted) {
             *layout = other(source);
-            return text.to_owned();
+            return format!("{text}{suffix}");
         }
     }
     if cfg.enabled("auto") {
-        let target = converted.to_lowercase();
-        let known = WORDS.split_whitespace().any(|w| w == target);
-        let same_script = word
-            .chars()
-            .all(|c| !c.is_alphabetic() || (source == "EN") == c.is_ascii());
-        if rule == Some("switch") || (known && same_script) {
+        if rule == Some("switch") || recognition::accepts(word, &converted, source) {
             *layout = other(source);
-            return normalize_case(cfg, &converted);
+            return normalize_case(cfg, &converted) + suffix;
+        }
+        // A final QWERTY punctuation key can itself be a Russian letter.
+        // Give the interpretation as a separator priority, then try the letter.
+        if source == "EN"
+            && let Some(ch @ ('.' | ',' | ':' | ';')) = suffix.chars().next()
+        {
+            let end = word.len() + ch.len_utf8();
+            let extended = convert(cfg, &part[..end], source);
+            if recognition::accepts(&part[..end], &extended, source) {
+                *layout = other(source);
+                return normalize_case(cfg, &extended) + &part[end..];
+            }
         }
     }
-    normalize_case(cfg, word)
+    normalize_case(cfg, word) + suffix
 }
 
 /// Return the text and simulated next layout. The caller handles pause and application exclusions.
@@ -150,9 +152,7 @@ pub fn preview(cfg: &Config, input: &str, layout: &str, force: bool) -> (String,
         let spaces = tail.trim_start();
         let separator = &tail[..tail.len() - spaces.len()];
         if !part.is_empty() {
-            let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
-            result.push_str(&token(cfg, word, &mut next));
-            result.push_str(&part[word.len()..]);
+            result.push_str(&token(cfg, part, &mut next));
         }
         if separator == "  " && cfg.enabled("double-space") && part.ends_with(char::is_alphabetic) {
             result.push_str(", ");
@@ -231,6 +231,56 @@ mod tests {
             preview(&cfg, "ghbdtn", "EN", true),
             ("привет".into(), "RU".into())
         );
+    }
+
+    #[test]
+    fn dictionary_decisions_include_the_next_layout_and_preserve_separators() {
+        let cfg = Config::default();
+        for (input, initial, text, next) in [
+            ("nhfrnjh ", "EN", "трактор ", "RU"),
+            ("Зшфтщ!\n", "RU", "Piano!\n", "EN"),
+            ("[kt,!", "EN", "хлеб!", "RU"),
+            ("Ырудеук.", "RU", "Shelter.", "EN"),
+            ("lj;lm, ", "EN", "дождь, ", "RU"),
+        ] {
+            assert_eq!(
+                preview(&cfg, input, initial, false),
+                (text.into(), next.into()),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn refuses_ambiguous_mixed_and_structured_tokens_without_switching() {
+        let cfg = Config::default();
+        for (input, initial) in [
+            ("her", "EN"),
+            ("рук", "RU"),
+            ("an", "EN"),
+            ("да", "RU"),
+            ("Chicago", "EN"),
+            ("gelt", "EN"),
+            ("kerb", "EN"),
+            ("Ульяновск", "RU"),
+            ("nhfrnjh.jsx", "EN"),
+            ("--nhfrnjh", "EN"),
+            ("a@nhfrnjh.org", "EN"),
+            ("git status", "EN"),
+            ("https://nhfrnjh.test/зшфтщ", "RU"),
+            ("let nhfrnjh_1=42;", "EN"),
+            ("Зшфnщ", "RU"),
+            ("Теsт", "RU"),
+            ("\"nhfrnjh\"", "EN"),
+            ("99,05%", "RU"),
+            ("NHFR", "EN"),
+        ] {
+            assert_eq!(
+                preview(&cfg, input, initial, false),
+                (input.into(), initial.into()),
+                "{input}"
+            );
+        }
     }
 
     #[test]

@@ -355,7 +355,7 @@ unsafe fn replace(buf: P, a: &mut Iter, b: &mut Iter, out: &str) {
     gtk_text_buffer_end_user_action(buf);
 }
 fn online() -> bool {
-    ipc::send("enabled").is_ok_and(|s| s == "on")
+    ipc::send("enabled").is_ok_and(|s| s.starts_with("on "))
 }
 unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
     let ed = data.cast::<Editor>();

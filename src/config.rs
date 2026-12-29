@@ -18,6 +18,7 @@ pub const LISTS: &[(&str, &str)] = &[
     ("rules", "Правила"),
     ("expansions", "Автозамены"),
     ("hotkeys", "Горячие клавиши"),
+    ("translit", "Транслитерация"),
     ("search-exceptions", "Исключения поиска"),
 ];
 
@@ -183,6 +184,46 @@ impl Config {
         self.get(key) == "true"
     }
 
+    /// Literal rules are case-insensitive. An explicit "=" or "~" controls
+    /// case. Whole words win over prefixes, then substrings, then length.
+    pub fn rule(&self, word: &str) -> Option<&str> {
+        let map = self.lists.get("rules")?;
+        let lower = word.to_lowercase();
+        map.iter()
+            .filter_map(|(pattern, action)| {
+                let (sensitive, key) = match pattern.as_bytes().first() {
+                    Some(b'=') => (true, &pattern[1..]),
+                    Some(b'~') => (false, &pattern[1..]),
+                    _ => (false, pattern.as_str()),
+                };
+                let (weight, needle) = if let Some(v) = key.strip_prefix("prefix:") {
+                    (2, v)
+                } else if let Some(v) = key.strip_prefix("contains:") {
+                    (1, v)
+                } else {
+                    (3, key)
+                };
+                let folded;
+                let (input, needle) = if sensitive {
+                    (word, needle)
+                } else {
+                    folded = needle.to_lowercase();
+                    (lower.as_str(), folded.as_str())
+                };
+                let hit = match weight {
+                    3 => input == needle,
+                    2 => input.starts_with(needle),
+                    _ => input.contains(needle),
+                };
+                (hit && action != "off" && !needle.is_empty()).then_some((
+                    (weight, needle.chars().count(), sensitive, action == "keep"),
+                    action.as_str(),
+                ))
+            })
+            .max_by_key(|r| r.0)
+            .map(|r| r.1)
+    }
+
     fn validate(&self) -> Result<(), String> {
         for (key, value) in &self.options {
             check_option(key, value)?;
@@ -204,12 +245,47 @@ impl Config {
                     {
                         return Err("Для исключения укажите режим all или auto.".into());
                     }
-                    "rules" if !matches!(value.as_str(), "keep" | "switch") => {
-                        return Err("Для правила укажите keep или switch.".into());
+                    "translit" => {
+                        if key.chars().count() != 1
+                            || !key.chars().all(|c| matches!(c, 'а'..='я' | 'ё'))
+                            || value.len() > 12
+                            || !value.bytes().all(|c| c.is_ascii_lowercase())
+                            || entries.iter().any(|(k, v)| k != key && v == value)
+                        {
+                            return Err("Нужны одна строчная русская буква и уникальное сочетание латинских букв.".into());
+                        }
+                    }
+                    "rules"
+                        if matches!(
+                            key.trim_start_matches(['~', '=']),
+                            "" | "prefix:" | "contains:"
+                        ) || !matches!(value.as_str(), "keep" | "switch" | "off") =>
+                    {
+                        return Err(
+                            "Нужно непустое правило с действием keep, switch или off.".into()
+                        );
                     }
                     "hotkeys" => {
-                        if !matches!(key.as_str(), "search" | "pause" | "convert" | "undo") {
-                            return Err("Доступные команды: search, pause, convert, undo.".into());
+                        if !matches!(
+                            key.as_str(),
+                            "search"
+                                | "pause"
+                                | "convert"
+                                | "undo"
+                                | "case"
+                                | "translit"
+                                | "words"
+                                | "switch"
+                                | "maximize"
+                                | "minimize"
+                                | "expand"
+                                | "accept-rule"
+                                | "reject-rule"
+                                | "paste-plain"
+                                | "copy-translit"
+                                | "copy-convert"
+                        ) {
+                            return Err("Неизвестная команда. См. layout-switcher --help.".into());
                         }
                         if !used.insert(accelerator(value)?) {
                             return Err("Сочетание уже назначено другой команде.".into());
@@ -349,5 +425,34 @@ mod tests {
             assert_eq!(cfg.get(key), original);
         }
         assert_eq!(cfg, Config::default());
+    }
+}
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+    #[test]
+    fn priority_case_and_disabled_rules() {
+        let mut cfg = Config::default();
+        for (k, v) in [
+            ("contains:bc", "keep"),
+            ("prefix:ab", "switch"),
+            ("abc", "keep"),
+            ("=ABC", "switch"),
+            ("abcd", "off"),
+        ] {
+            cfg.lists
+                .entry("rules".into())
+                .or_default()
+                .insert(k.into(), v.into());
+        }
+        for (word, action) in [
+            ("ABC", "switch"),
+            ("abc", "keep"),
+            ("xabc", "keep"),
+            ("abcd", "switch"),
+        ] {
+            assert_eq!(cfg.rule(word), Some(action));
+        }
+        assert_eq!(cfg.rule("xyz"), None);
     }
 }

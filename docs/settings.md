@@ -142,6 +142,7 @@ unset pass
 | --- | --- | --- |
 | Исключения | `list exceptions`<br>`put exceptions xed all`<br>`remove exceptions xed` | Имя программы без пути. `all` отключает обработку, `auto` — автоматику. Для страницы «Обзор» укажите `layout-switcher`. |
 | Правила | `list rules`<br>`put rules ghbdtn keep`<br>`remove rules ghbdtn` | `keep` оставляет слово, `switch` принудительно меняет раскладку при включённой автоматике. Замените значение через `put rules ghbdtn switch` и повторите ввод. |
+| Транслитерация | `list translit`<br>`put translit щ sch`<br>`remove translit щ` | Строчная русская буква и от 1 до 12 строчных латинских букв. При обратном чтении сначала проверяется самая длинная запись. |
 | Автозамены | `list expansions`<br>`put expansions тст 'тестовая строка'`<br>`remove expansions тст` | Сокращение и непустая фраза. При `expand=true` проверить оба ввода — `тст` и `ncn`. |
 | Горячие клавиши | `list hotkeys`<br>`put hotkeys convert '<Control>m'`<br>`remove hotkeys convert` | Действия `convert`, `undo`, `pause`, `search`. Повтор той же комбинации для другого действия отклоняется. Укажите `<Control>` вместо `<Primary>`. |
 | Исключения поиска | `list search-exceptions`<br>`put search-exceptions layout-switcher all`<br>`remove search-exceptions layout-switcher` | Допустимы `all` и `auto`. Для запрета поиска в самом окне используйте `all`. При попытке отправки запрос должен остаться в поле, браузер не запускается. |

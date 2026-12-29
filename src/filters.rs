@@ -1,0 +1,60 @@
+use crate::{actions, config::Config, transform};
+use std::io::{self, Read};
+
+#[derive(serde::Deserialize)]
+struct Stimulus {
+    id: String,
+    layout: String,
+    prefix: String,
+    typed: String,
+}
+
+fn decision(cfg: &Config, example: Stimulus) -> Result<String, String> {
+    let Stimulus {
+        id,
+        layout,
+        prefix,
+        typed,
+    } = example;
+    if !matches!(layout.as_str(), "RU" | "EN") {
+        return Err("Укажите EN или RU".into());
+    }
+    let active = prefix
+        .rsplit_once(char::is_whitespace)
+        .map_or(prefix.as_str(), |(_, part)| part);
+    let source = format!("{active}{typed}");
+    let (result, next) = actions::preview(cfg, &source, &layout, false);
+    let text = format!("{}{}", &prefix[..prefix.len() - active.len()], result);
+    Ok(serde_json::json!({"id":id,"text":text,"layout":next,"intervened":result!=source||layout!=next}).to_string())
+}
+
+pub fn filter(cmd: &str, arg: &str) -> Result<String, String> {
+    let mut input = String::new();
+    io::stdin()
+        .read_to_string(&mut input)
+        .map_err(|_| "Ожидается текст UTF-8 в stdin")?;
+    match cmd {
+        "case" => transform::change_case(arg, &input),
+        "words" => transform::lines(&input),
+        "translit" => Ok(transform::translit(&Config::load()?, &input, arg)),
+        "decide" if arg == "--batch" => {
+            let cfg = Config::load()?;
+            let mut out = String::new();
+            for (i, line) in input.lines().enumerate() {
+                let item = serde_json::from_str(line)
+                    .map_err(|_| format!("Ошибка формата в строке {}", i + 1))?;
+                out.push_str(&decision(&cfg, item)?);
+                out.push('\n');
+            }
+            Ok(out)
+        }
+        _ => {
+            let (text, layout) = actions::preview(&Config::load()?, &input, arg, cmd == "convert");
+            if cmd == "decide" {
+                Ok(serde_json::json!({"text":text,"layout":layout}).to_string())
+            } else {
+                Ok(text)
+            }
+        }
+    }
+}

@@ -10,7 +10,7 @@ use crate::{
 };
 use std::{
     io::Write,
-    os::unix::net::UnixListener,
+    os::{fd::AsRawFd, unix::net::UnixListener},
     ptr,
     sync::mpsc,
     time::{Duration, Instant},
@@ -38,6 +38,7 @@ struct Desktop {
     tray: tray::Tray,
     cfg: Config,
     paused: bool,
+    epoch: u64,
     quitting: bool,
     layout: String,
     undo: Option<(String, String)>,
@@ -63,6 +64,7 @@ pub fn serve() -> Result<(), String> {
             tray: tray::Tray::new(),
             cfg,
             paused: false,
+            epoch: 0,
             quitting: false,
             layout: editor::language().unwrap_or("—").into(),
             undo: None,
@@ -76,10 +78,23 @@ pub fn serve() -> Result<(), String> {
         d.view.populate(&d.cfg, None);
         d.render();
         d.query();
+        g_unix_fd_add(d.socket.as_raw_fd(), 1, readable, (&raw mut *d).cast());
         g_timeout_add(20, tick, (&raw mut *d).cast());
         gtk_main();
     }
     Ok(())
+}
+// Process socket requests on readiness rather than holding a key event
+// until the next UI refresh. Both sources run on the same GTK thread.
+unsafe extern "C" fn readable(_: i32, _: i32, raw: P) -> i32 {
+    let app = &mut *raw.cast::<Desktop>();
+    app.receive();
+    if app.quitting {
+        gtk_main_quit();
+        0
+    } else {
+        1
+    }
 }
 unsafe extern "C" fn tick(raw: P) -> i32 {
     let app = &mut *raw.cast::<Desktop>();
@@ -92,18 +107,16 @@ unsafe extern "C" fn tick(raw: P) -> i32 {
     }
 }
 impl Desktop {
-    unsafe fn tick(&mut self) {
+    unsafe fn receive(&mut self) {
         for _ in 0..8 {
             let Some((cmd, mut client)) = ipc::receive(&self.socket) else {
                 break;
             };
             let reply = match cmd.as_str() {
-                "enabled" => {
-                    if self.paused || self.quitting {
-                        "off".into()
-                    } else {
-                        "on".into()
-                    }
+                "enabled" => ipc::enabled(self.paused || self.quitting, self.epoch),
+                "headless" => {
+                    "Ошибка. Активна графическая версия. Сначала выполните layout-switcher stop."
+                        .into()
                 }
                 "show" | "settings" | "start" | "status" | "pause" | "resume" | "stop"
                 | "search" | "toggle-pause" => {
@@ -143,6 +156,8 @@ impl Desktop {
             };
             let _ = client.write_all(reply.as_bytes());
         }
+    }
+    unsafe fn tick(&mut self) {
         for cmd in take() {
             self.dispatch(&cmd)
         }
@@ -377,6 +392,7 @@ impl Desktop {
                 let paused = cmd == "pause" || (cmd == "toggle-pause" && !self.paused);
                 if paused != self.paused {
                     self.paused = paused;
+                    self.epoch += 1;
                     self.undo = None;
                     self.render();
                     if self.cfg.enabled("notifications") {

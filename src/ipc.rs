@@ -156,34 +156,152 @@ pub fn send(cmd: &str) -> io::Result<String> {
     read_frame::<4097>(&socket, deadline)
 }
 
+fn session() -> bool {
+    ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some_and(|s| !s.is_empty()))
+}
+fn open_display() -> bool {
+    session()
+        && unsafe { crate::gtk::gtk_init_check(std::ptr::null_mut(), std::ptr::null_mut()) != 0 }
+}
+
+pub fn doctor() -> Result<String, String> {
+    crate::config::Config::load()?;
+    let display = if !session() {
+        "нет графической сессии"
+    } else if !open_display() {
+        "дисплей недоступен"
+    } else {
+        "дисплей доступен"
+    };
+    let status = send("status").unwrap_or_else(|e| {
+        if e.kind() == io::ErrorKind::ConnectionRefused {
+            "Остановлен".into()
+        } else {
+            "Нет ответа".into()
+        }
+    });
+    Ok(format!("Профиль исправен · {display}\n{status}"))
+}
+
+pub fn headless() -> Result<(), String> {
+    let listener = listen().map_err(|e| e.to_string())?;
+    crate::config::Config::load()?;
+    if !open_display() {
+        return Err("Нет доступного дисплея X11 или Wayland".into());
+    }
+    let mut paused = false;
+    let mut epoch = 0u64;
+    let mut poll = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // No widgets, tray, notifications or GTK main loop. Drain display events
+        // periodically and wake immediately for a request from an editor.
+        for _ in 0..16 {
+            if unsafe { crate::gtk::gtk_events_pending() } == 0 {
+                break;
+            }
+            unsafe {
+                crate::gtk::gtk_main_iteration_do(0);
+            }
+        }
+        if unsafe { libc::poll(&raw mut poll, 1, 100) } < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(err.to_string());
+            }
+        }
+        let Some((cmd, mut client)) = receive(&listener) else {
+            continue;
+        };
+        let reply = match cmd.as_str() {
+            "enabled" => enabled(paused, epoch),
+            "stop" => {
+                drop(listener);
+                let _ = client.write_all("Остановлен".as_bytes());
+                return Ok(());
+            }
+            "headless" | "start" | "status" | "pause" | "resume" | "toggle-pause" => {
+                let before = paused;
+                match cmd.as_str() {
+                    "pause" => paused = true,
+                    "resume" => paused = false,
+                    "toggle-pause" => paused = !paused,
+                    _ => {}
+                }
+                if before != paused {
+                    epoch += 1;
+                }
+                format!(
+                    "{} · {} · без окна и трея · PID {}",
+                    if paused {
+                        "Пауза"
+                    } else {
+                        "Работает"
+                    },
+                    crate::editor::language().unwrap_or("—"),
+                    std::process::id()
+                )
+            }
+            _ if cmd.starts_with("event ") => continue,
+            _ => {
+                let message = "Ошибка. Фоновый режим. Сначала выполните layout-switcher stop.";
+                message.into()
+            }
+        };
+        let _ = client.write_all(reply.as_bytes());
+    }
+}
+
+pub fn enabled(paused: bool, epoch: u64) -> String {
+    if paused {
+        "off".into()
+    } else {
+        format!("on {}-{epoch}", std::process::id())
+    }
+}
+
+fn response(body: String) -> Result<String, String> {
+    if body.starts_with("Ошибка.") {
+        Err(body)
+    } else {
+        Ok(body)
+    }
+}
+
 pub fn start(cmd: &str) -> Result<String, String> {
     match send(cmd) {
-        Ok(res) => return Ok(res),
+        Ok(res) => return response(res),
         Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {}
         Err(e) => return Err(e.to_string()),
     }
-    if !["DISPLAY", "WAYLAND_DISPLAY"]
-        .iter()
-        .any(|k| std::env::var_os(k).is_some_and(|s| !s.is_empty()))
-    {
-        return Err("Для окна и трея нужна графическая сессия X11 или Wayland".into());
+    if !session() {
+        return Err("Для запуска нужна графическая сессия X11 или Wayland".into());
     }
     crate::config::Config::load()?;
     let mut child = Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
-        .arg("--serve")
+        .arg(if cmd == "headless" {
+            "--serve-headless"
+        } else {
+            "--serve"
+        })
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| e.to_string())?;
-    for _ in 0..100 {
+    for i in 0..100 {
         std::thread::sleep(Duration::from_millis(40));
         match send(cmd) {
-            Ok(s) => return Ok(s),
+            Ok(s) => return response(s),
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {}
             Err(e) => return Err(e.to_string()),
         }
-        if child.try_wait().is_ok_and(|s| s.is_some()) {
+        if i >= 4 && child.try_wait().is_ok_and(|s| s.is_some()) {
             break;
         }
     }

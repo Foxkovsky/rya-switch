@@ -19,6 +19,8 @@ pub unsafe fn text(raw: *const c_char) -> String {
 }
 #[link(name = "libgtk-3.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
+    pub fn gtk_events_pending() -> i32;
+    pub fn gtk_main_iteration_do(blocking: i32) -> i32;
     pub fn gtk_init_check(argc: P, argv: P) -> i32;
     pub fn gtk_main();
     pub fn gtk_main_quit();
@@ -102,6 +104,12 @@ unsafe extern "C" {
 }
 #[link(name = "libglib-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
+    pub fn g_unix_fd_add(
+        fd: i32,
+        condition: i32,
+        callback: unsafe extern "C" fn(i32, i32, P) -> i32,
+        data: P,
+    ) -> u32;
     pub fn g_timeout_add(ms: u32, callback: unsafe extern "C" fn(P) -> i32, data: P) -> u32;
     pub fn g_free(p: P);
 }

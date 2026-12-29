@@ -4,19 +4,27 @@ mod cinnamon;
 mod config;
 mod desktop;
 mod editor;
+mod filters;
 mod gtk;
 mod ipc;
 mod records;
+mod transform;
 mod tray;
 
 use config::Config;
-use std::io::{self, Read};
+use std::io;
 use std::process::{Command, ExitCode};
 
 const HELP: &str = r#"Layout Switcher · RU ↔ EN
 
   layout-switcher [show | settings | search]    Открыть окно, настройки или поиск
   layout-switcher start | status | pause | resume | stop
+  layout-switcher start --headless             В графической сессии без окна и трея
+  layout-switcher doctor                       Диагностика профиля и сессии
+  layout-switcher case invert|upper|lower      Изменить регистр
+  layout-switcher translit EN|RU               Латиница → кириллица или обратно
+  layout-switcher words                        Числа или суммы прописью
+  layout-switcher decide EN|RU|--batch         Решение и конечная раскладка в JSON
   layout-switcher run -- ПРОГРАММА [АРГУМЕНТЫ]   Подключить редактор GTK 3
   layout-switcher convert [EN|RU]              Преобразовать текст из stdin
   layout-switcher check [EN|RU]                Проверить слово из stdin
@@ -65,17 +73,25 @@ pub fn run() -> ExitCode {
                 | "import",
                 _,
             ) => config::command(&args),
-            ("check" | "convert", []) | ("check" | "convert", [_]) => {
-                let lang = params.first().map_or("EN", String::as_str);
-                if !matches!(lang, "RU" | "EN") {
-                    error_code = 2;
-                    return Err("Укажите EN или RU".into());
-                }
-                let mut input = String::new();
-                io::stdin()
-                    .read_to_string(&mut input)
-                    .map_err(|e| e.to_string())?;
-                Ok(actions::preview(&Config::load()?, &input, lang, cmd == "convert").0)
+            ("doctor", []) => ipc::doctor(),
+            ("start", [flag]) if flag == "--headless" => {
+                error_code = 3;
+                ipc::start("headless")
+            }
+            ("--serve-headless", []) => {
+                error_code = 3;
+                ipc::headless().map(|_| String::new())
+            }
+            ("case", [mode]) if matches!(mode.as_str(), "upper" | "lower" | "invert") => {
+                filters::filter(cmd, mode)
+            }
+            ("words", []) => filters::filter(cmd, ""),
+            ("check" | "convert", []) => filters::filter(cmd, "EN"),
+            ("check" | "convert" | "translit" | "decide", [lang])
+                if matches!(lang.as_str(), "RU" | "EN")
+                    || (cmd == "decide" && lang == "--batch") =>
+            {
+                filters::filter(cmd, lang)
             }
             ("updates", []) => actions::updates(&Config::load()?),
             ("sound", [event]) => tray::preview_cli(&Config::load()?, event).map(|_| String::new()),
@@ -133,7 +149,9 @@ pub fn run() -> ExitCode {
     })();
     match result {
         Ok(s) => {
-            if matches!(cmd, "convert" | "check") {
+            if matches!(cmd, "convert" | "check" | "words" | "case" | "translit")
+                || (cmd == "decide" && params[0] == "--batch")
+            {
                 print!("{s}")
             } else if !s.is_empty() {
                 println!("{s}")
