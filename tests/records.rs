@@ -179,3 +179,33 @@ fn persistent_history_is_bounded_and_never_part_of_a_general_profile() {
     assert_eq!(json["config"]["options"], serde_json::json!({}));
     assert_eq!(json["config"]["lists"], serde_json::json!({}));
 }
+
+#[test]
+fn explicit_history_selection_and_all_consent_combinations() {
+    for diary in [true, false] {
+        for history in [true, false] {
+            let p = Profile::new();
+            p.call(&["set", "history-persist", "true"], "", true);
+            for (name, on) in [("diary", diary), ("history", history)] {
+                if on {
+                    p.call(&[name, "enable"], "", true);
+                }
+                p.call(&[name, "add"], "test-one", on);
+                assert_eq!(p.status(name)["enabled"], on);
+                assert_eq!(p.status(name)["entries"], usize::from(on));
+            }
+            p.call(&["history", "add"], "test-two", history);
+            if history {
+                assert_eq!(p.call(&["history", "get", "1"], "", true), "test-two\n");
+                assert_eq!(p.call(&["history", "get", "2"], "", true), "test-one\n");
+                p.call(&["history", "get", "0"], "", false);
+                p.call(&["history", "get", "3"], "", false);
+            }
+            p.call(&["history", "disable"], "", true);
+            p.call(&["history", "get", "1"], "", false);
+            p.call(&["history", "clear"], "", true);
+            assert_eq!(p.status("history")["entries"], 0);
+            assert_eq!(p.status("diary")["entries"], usize::from(diary));
+        }
+    }
+}

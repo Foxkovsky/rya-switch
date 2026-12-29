@@ -274,7 +274,7 @@ pub fn command(args: &[String]) -> Result<String> {
             let enabled = (action == "enable").to_string();
             return config::command(&["set".into(), name.into(), enabled]);
         }
-        (_, "add" | "clear" | "status", []) => None,
+        (_, "add" | "clear" | "status", []) | ("history", "get", [_]) => None,
         ("diary", "export" | "import", [path]) => Some(Path::new(path)),
         _ => {
             let usage = "Укажите status, enable, disable, clear или add.";
@@ -329,6 +329,21 @@ pub fn command(args: &[String]) -> Result<String> {
         None => Secret(Vec::new()),
         Some(cipher) => unseal(&cipher.0, key.as_ref().ok_or(BAD)?)?,
     };
+    if let ("history", "get", [index]) = (name, action, rest) {
+        allow_add(&cfg, name)?;
+        let n = index
+            .parse::<usize>()
+            .ok()
+            .filter(|v| (1..=30).contains(v))
+            .ok_or("Укажите номер от 1 до 30.")?;
+        let text = std::str::from_utf8(&records.0).map_err(|_| BAD)?;
+        return text
+            .lines()
+            .rev()
+            .nth(n - 1)
+            .map(str::to_owned)
+            .ok_or_else(|| "Такой записи нет.".into());
+    }
     if action == "status" {
         let count = records.0.iter().filter(|&&b| b == b'\n').count();
         return Ok(

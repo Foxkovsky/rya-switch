@@ -109,7 +109,7 @@ def cinnamon_desktop(runtime):
             yield shell
 
 
-def probe(workspace, binary, cinnamon):
+def probe(workspace, binary, cinnamon, headless=False):
     runtime = ensure_desktop(workspace)
     sp.run(["setxkbmap", "-option", "", "-layout", "us,ru"], check=True)
     x = ctypes.CDLL("libX11.so.6")
@@ -145,7 +145,7 @@ def probe(workspace, binary, cinnamon):
         cli("set", "auto", "true")
         require(cli("get", "auto") == "true" and cli("get", "notifications") == "false",
                 "Ошибка сохранения настроек через CLI")
-        with process([binary, "--serve"], env=env) as server:
+        with process([binary, "--serve-headless" if headless else "--serve"], env=env) as server:
             wait_until(lambda: f"PID {server.pid}" in cli("status"), "Запуск Layout Switcher")
             trace = Path(mode + ".log")
             editor_env = dict(env, WAYLAND_DEBUG="client") if compositor else env
@@ -289,7 +289,7 @@ def isolated(root, binary, cinnamon, *, script=None, extra=(), timeout=40):
                                        purpose="Layout Switcher Xed smoke test", session={"backend": "x11"})),
                ("workspace_run_app", dict(cwd=str(root), timeout_ms=timeout * 1000, tail_bytes=65536,
                                           kill_on_timeout=True, command=command)),
-               ("workspace_stop", {}), ("workspace_cleanup_stale", {})]
+               ("workspace_stop", {})]
     messages = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-06-18", capabilities={},
                                                             clientInfo=dict(name="layout-probe", version="1"))),
                 dict(method="notifications/initialized", params={})]
@@ -314,13 +314,14 @@ def isolated(root, binary, cinnamon, *, script=None, extra=(), timeout=40):
         if action == "workspace_run_app":
             run = payload["run"]
             print(run["stdout"]["content"], end="")
-            require(run["succeeded"], run["stderr"]["content"][-700:])
+            require(run["succeeded"], run["stderr"]["content"][-3000:])
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("binary", type=Path, help="Абсолютный путь к layout-switcher")
     parser.add_argument("--cinnamon", action="store_true", help="Проверить Cinnamon Wayland и обе раскладки")
+    parser.add_argument("--headless", action="store_true", help="Без окна и трея переключателя")
     parser.add_argument("--workspace", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
@@ -328,9 +329,10 @@ if __name__ == "__main__":
                 "Нужен абсолютный путь к исполняемому файлу")
         require(args.binary.with_name("liblayout_switcher.so").is_file(), "Нет модуля GTK 3 рядом с программой")
         if args.workspace:
-            probe(args.workspace, args.binary, args.cinnamon)
+            probe(args.workspace, args.binary, args.cinnamon, args.headless)
         else:
             with tempfile.TemporaryDirectory(prefix="layout-editor-") as tmp:
-                isolated(Path(tmp).resolve(), args.binary, args.cinnamon)
+                isolated(Path(tmp).resolve(), args.binary, args.cinnamon,
+                         extra=["--headless"] if args.headless else [])
     except (OSError, RuntimeError, sp.SubprocessError, KeyError, ValueError) as error:
         sys.exit(f"Проверка прервана — {error}")

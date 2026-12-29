@@ -76,6 +76,10 @@ thread_local! {
     static DICTIONARIES: RefCell<Option<Dictionaries>> = RefCell::new(Dictionaries::load());
 }
 
+pub(super) fn warm_up() {
+    DICTIONARIES.with(|_| ());
+}
+
 fn letter(c: char, english: bool) -> bool {
     if english {
         c.is_ascii_alphabetic()

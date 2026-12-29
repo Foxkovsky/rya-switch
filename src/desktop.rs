@@ -113,6 +113,9 @@ impl Desktop {
                 break;
             };
             let reply = match cmd.as_str() {
+                _ if cmd.starts_with("layout ") => {
+                    ipc::layout(&cmd, self.paused || self.quitting, self.epoch)
+                }
                 "enabled" => ipc::enabled(self.paused || self.quitting, self.epoch),
                 "headless" => {
                     "Ошибка. Активна графическая версия. Сначала выполните layout-switcher stop."

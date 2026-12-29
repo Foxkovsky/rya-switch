@@ -143,7 +143,10 @@ pub fn send(cmd: &str) -> io::Result<String> {
     if cmd.len() > 8192 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let budget = if matches!(cmd, "enabled" | "toggle-pause") || cmd.starts_with("find ") {
+    let budget = if matches!(cmd, "enabled" | "toggle-pause")
+        || cmd.starts_with("layout ")
+        || cmd.starts_with("find ")
+    {
         Duration::from_millis(90)
     } else {
         Duration::from_secs(2)
@@ -220,6 +223,7 @@ pub fn headless() -> Result<(), String> {
         };
         let reply = match cmd.as_str() {
             "enabled" => enabled(paused, epoch),
+            _ if cmd.starts_with("layout ") => layout(&cmd, paused, epoch),
             "stop" => {
                 drop(listener);
                 let _ = client.write_all("Остановлен".as_bytes());
@@ -255,6 +259,20 @@ pub fn headless() -> Result<(), String> {
         };
         let _ = client.write_all(reply.as_bytes());
     }
+}
+
+pub fn layout(request: &str, paused: bool, epoch: u64) -> String {
+    if !paused {
+        for (from, to) in [("EN", "RU"), ("RU", "EN")] {
+            if request == format!("layout {from} {to} {}", enabled(false, epoch))
+                && crate::editor::language() == Some(from)
+                && crate::editor::switch(to)
+            {
+                return "ok".into();
+            }
+        }
+    }
+    "off".into()
 }
 
 pub fn enabled(paused: bool, epoch: u64) -> String {

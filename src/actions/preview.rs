@@ -95,6 +95,25 @@ fn entry<'a>(cfg: &'a Config, list: &str, word: &str) -> Option<&'a str> {
         .map(String::as_str)
 }
 
+pub fn warm_up() {
+    recognition::warm_up();
+}
+
+pub fn expansion(cfg: &Config, part: &str, layout: &str) -> bool {
+    if !cfg.enabled("expand") || !cfg.lists.contains_key("expansions") {
+        return false;
+    }
+    let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+    cfg.rule(word) != Some("keep")
+        && (entry(cfg, "expansions", word).is_some()
+            || entry(
+                cfg,
+                "expansions",
+                &convert(cfg, word, direction(word, layout)),
+            )
+            .is_some())
+}
+
 fn token(cfg: &Config, part: &str, layout: &mut &'static str) -> String {
     let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
     let suffix = &part[word.len()..];

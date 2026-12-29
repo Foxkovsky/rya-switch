@@ -50,6 +50,12 @@ fn send(
     let text = search_text(query, site)?;
     let mut url = match engine {
         "yandex" => String::from("https://yandex.ru/search/?text="),
+        "translate" => String::from("https://translate.yandex.ru/?text="),
+        "market" => String::from("https://market.yandex.ru/search?text="),
+        "maps" => String::from("https://yandex.ru/maps/?text="),
+        "images" => String::from("https://yandex.ru/images/search?text="),
+        "wikipedia-ru" => String::from("https://ru.wikipedia.org/w/index.php?search="),
+        "wikipedia-en" => String::from("https://en.wikipedia.org/w/index.php?search="),
         "duckduckgo" => String::from("https://duckduckgo.com/?q="),
         _ => return Err("Неизвестная поисковая система.".into()),
     };
@@ -120,6 +126,24 @@ mod tests {
         );
     }
 
+    #[test]
+    fn selected_destinations_receive_only_the_encoded_query() {
+        for (id, domain) in [
+            ("translate", "translate.yandex.ru"),
+            ("maps", "yandex.ru"),
+            ("market", "market.yandex.ru"),
+            ("images", "yandex.ru"),
+            ("wikipedia-ru", "ru.wikipedia.org"),
+            ("wikipedia-en", "en.wikipedia.org"),
+        ] {
+            send(id, "тест & 1", "", |url| {
+                assert!(url.starts_with(&format!("https://{domain}/")));
+                assert!(url.ends_with("=%D1%82%D0%B5%D1%81%D1%82%20%26%201"));
+                Ok(String::new())
+            })
+            .unwrap();
+        }
+    }
     #[test]
     fn preserves_literal_query_and_reports_open_failure() {
         let query = String::from(" +?#%&q=b ");

@@ -23,6 +23,7 @@ const HELP: &str = r#"Layout Switcher · RU ↔ EN
   layout-switcher doctor                       Диагностика профиля и сессии
   layout-switcher case invert|upper|lower      Изменить регистр
   layout-switcher translit EN|RU               Латиница → кириллица или обратно
+  layout-switcher shell bash                   Привязка для интерактивного Bash
   layout-switcher words                        Числа или суммы прописью
   layout-switcher decide EN|RU|--batch         Решение и конечная раскладка в JSON
   layout-switcher run -- ПРОГРАММА [АРГУМЕНТЫ]   Подключить редактор GTK 3
@@ -34,6 +35,7 @@ const HELP: &str = r#"Layout Switcher · RU ↔ EN
   layout-switcher list СПИСОК | put СПИСОК КЛЮЧ ЗНАЧЕНИЕ | remove СПИСОК КЛЮЧ
   layout-switcher export ФАЙЛ | import ФАЙЛ     Перенести профиль
   layout-switcher diary|history status|enable|disable|clear|add
+  layout-switcher history get НОМЕР             Вывести выбранную запись, 1 — последняя
   layout-switcher diary export|import ФАЙЛ       Пароль через stdin
   layout-switcher updates                      Проверить доступную версию в APT
   layout-switcher sound СОБЫТИЕ                Прослушать назначенный сигнал
@@ -73,6 +75,8 @@ pub fn run() -> ExitCode {
                 | "import",
                 _,
             ) => config::command(&args),
+            ("shell", [shell]) if shell == "bash" => Ok(include_str!("readline.bash").into()),
+            ("--readline", []) => filters::readline(),
             ("doctor", []) => ipc::doctor(),
             ("start", [flag]) if flag == "--headless" => {
                 error_code = 3;

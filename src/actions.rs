@@ -3,6 +3,6 @@ mod preview;
 mod search;
 mod updates;
 
-pub use preview::preview;
+pub use preview::{expansion, preview, warm_up};
 pub use search::{search, search_text, suggestions};
 pub use updates::updates;

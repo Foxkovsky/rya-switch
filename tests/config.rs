@@ -266,3 +266,12 @@ fn unreadable_or_unsafe_profile_is_never_overwritten() {
     p.fail(&["reset", "auto"]);
     assert_eq!(fs::read_to_string(p.config()).unwrap(), "broken");
 }
+
+#[test]
+fn existing_transliteration_survives_collision_with_default() {
+    let p = Profile::new();
+    p.ok(&["put", "translit", "щ", "sch"]);
+    let kept = p.ok(&["list", "translit"]);
+    p.fail(&["put", "translit", "щ", "a"]);
+    assert_eq!(p.ok(&["list", "translit"]), kept);
+}

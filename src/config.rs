@@ -60,7 +60,7 @@ settings! {
     ("switch-selection", "Менять язык после исправления выделения", "bool", "true"),
     ("indicator", "Вид индикатора", "letters|flags", "letters"),
     ("language", "Режим раскладки", "system|global|app", "system"),
-    ("search-engine", "Поисковая система", "yandex|duckduckgo", "yandex"),
+    ("search-engine", "Поисковая система", "yandex|duckduckgo|translate|market|maps|images|wikipedia-ru|wikipedia-en", "yandex"),
     ("layout-ru", "Русская раскладка", "ru|ru_mac", "ru"),
     ("layout-en", "Английская раскладка", "us|gb", "us"),
     ("search-site", "Сайт для поиска", "text", ""),
@@ -230,6 +230,9 @@ impl Config {
         }
         for (list, entries) in &self.lists {
             check_list(list)?;
+            if list == "translit" && !crate::transform::unambiguous(self) {
+                return Err("Такая транслитерация уже назначена другой букве.".into());
+            }
             let mut used = BTreeSet::new();
             for (key, value) in entries {
                 if key.trim().is_empty()
@@ -241,6 +244,14 @@ impl Config {
                 }
                 match list.as_str() {
                     "exceptions" | "search-exceptions"
+                        if matches!(key.as_str(), "title:" | "id:" | "dir:")
+                            || key
+                                .strip_prefix("dir:")
+                                .is_some_and(|v| !v.starts_with('/')) =>
+                    {
+                        return Err("Для исключения нужны имя, непустой заголовок, идентификатор или абсолютный путь.".into());
+                    }
+                    "exceptions" | "search-exceptions"
                         if !matches!(value.as_str(), "all" | "auto") =>
                     {
                         return Err("Для исключения укажите режим all или auto.".into());
@@ -250,7 +261,6 @@ impl Config {
                             || !key.chars().all(|c| matches!(c, 'а'..='я' | 'ё'))
                             || value.len() > 12
                             || !value.bytes().all(|c| c.is_ascii_lowercase())
-                            || entries.iter().any(|(k, v)| k != key && v == value)
                         {
                             return Err("Нужны одна строчная русская буква и уникальное сочетание латинских букв.".into());
                         }

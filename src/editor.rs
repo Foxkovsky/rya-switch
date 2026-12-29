@@ -1,5 +1,7 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::gtk::*;
+mod context;
+use context::*;
 use std::cell::RefCell;
 use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
@@ -116,7 +118,7 @@ pub fn switch(lang: &str) -> bool {
 
 // An opt-in GTK module, loaded only into the exact process launched with "run".
 // It handles ordinary GtkTextView documents locally. No global keyboard hooks,
-// synthetic keystrokes, clipboard access, or processing of GtkEntry/password fields.
+// synthetic keystrokes, automatic clipboard access, or processing of GtkEntry/password fields.
 use crate::{
     actions,
     config::{self, Config},
@@ -182,12 +184,17 @@ unsafe extern "C" {
 struct Editor {
     undo: Option<Undo>,
     double: bool,
+    epoch: String,
+    lesson: Option<(String, u32)>,
 }
 struct Undo {
     buffer: P,
     old: String,
     new: String,
     offset: i32,
+    selection: Option<bool>,
+    tail: i32,
+    learn: bool,
     lang: Option<&'static str>,
 }
 unsafe extern "C" fn drop_state(raw: P) {
@@ -207,6 +214,10 @@ unsafe extern "C" fn attach(_hint: P, _n: u32, values: P, _data: P) -> i32 {
         g_object_set_data_full(w, name, state, drop_state);
         for (signal, handler) in [
             (c"key-press-event", key as *const ()),
+            (c"notify::buffer", clear as *const ()),
+            (c"notify::input-purpose", clear as *const ()),
+            (c"notify::input-hints", clear as *const ()),
+            (c"notify::editable", clear as *const ()),
             (c"focus-out-event", blur as *const ()),
             (c"button-press-event", mouse as *const ()),
             (c"button-release-event", mouse as *const ()),
@@ -222,6 +233,8 @@ unsafe extern "C" fn gtk_module_init(_argc: P, _argv: P) {
     if std::env::var("LAYOUT_SWITCHER_PID").ok() != Some(std::process::id().to_string()) {
         return;
     }
+    // Do the one-time dictionary setup before accepting keystrokes.
+    actions::warm_up();
     // GTK may load modules before GtkWidget's class has registered its signals.
     let class = g_type_class_ref(gtk_widget_get_type());
     if class.is_null() {
@@ -232,6 +245,9 @@ unsafe extern "C" fn gtk_module_init(_argc: P, _argv: P) {
         g_signal_add_emission_hook(id, 0, attach, ptr::null_mut(), ptr::null_mut());
     }
     g_type_class_unref(class);
+}
+unsafe extern "C" fn clear(_w: P, _spec: P, data: P) {
+    *data.cast::<Editor>() = Editor::default();
 }
 unsafe extern "C" fn blur(_view: P, _event: P, data: P) -> i32 {
     *data.cast::<Editor>() = Editor::default();
@@ -278,10 +294,6 @@ fn preferences() -> Option<Rc<Config>> {
         Some(current)
     })
 }
-fn excluded(cfg: &Config, list: &str) -> Option<String> {
-    let app = std::env::var("LAYOUT_SWITCHER_EDITOR").ok()?;
-    cfg.lists.get(list)?.get(&app).cloned()
-}
 unsafe fn selected_text(b: P, a: &Iter, z: &Iter) -> Option<String> {
     if !(1..=1024).contains(&(gtk_text_iter_get_offset(z) - gtk_text_iter_get_offset(a))) {
         return None;
@@ -294,8 +306,9 @@ unsafe fn selected_text(b: P, a: &Iter, z: &Iter) -> Option<String> {
 }
 unsafe fn find(view: P, cfg: &Config, prefix: Option<char>, manual: bool) -> bool {
     if !allowed(view)
-        || excluded(cfg, "search-exceptions").is_some_and(|s| s == "all" || !manual)
-        || excluded(cfg, "exceptions").as_deref() == Some("all")
+        || online().is_none()
+        || excluded(view, cfg, "search-exceptions").is_some_and(|s| s == "all" || !manual)
+        || excluded(view, cfg, "exceptions") == Some("all")
     {
         return false;
     }
@@ -354,8 +367,11 @@ unsafe fn replace(buf: P, a: &mut Iter, b: &mut Iter, out: &str) {
     gtk_text_buffer_insert(buf, a, out.as_ptr().cast(), out.len() as i32);
     gtk_text_buffer_end_user_action(buf);
 }
-fn online() -> bool {
-    ipc::send("enabled").is_ok_and(|s| s.starts_with("on "))
+fn online() -> Option<String> {
+    ipc::send("enabled").ok().filter(|s| s.starts_with("on "))
+}
+fn threshold(cfg: &Config) -> u32 {
+    cfg.get("learning-count").parse().unwrap_or(2)
 }
 unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
     let ed = data.cast::<Editor>();
@@ -369,11 +385,12 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
     }
     let mods = state & (1 | 4 | 8 | 1 << 26 | 1 << 27 | 1 << 28);
     let writable = gtk_text_view_get_editable(view) != 0;
-    let boundary = matches!(symbol, 32 | 0xff0d | 0xff8d) && mods == 0;
+    let boundary = matches!(symbol, 32 | 0xff0d | 0xff8d | 0xff09) && mods == 0;
 
     let Some(cfg) = preferences() else { return 0 };
-    let exclusion = excluded(&cfg, "exceptions");
-    if exclusion.as_deref() == Some("all") {
+    let exclusion = excluded(view, &cfg, "exceptions");
+    if exclusion == Some("all") {
+        *ed = Editor::default();
         return 0;
     }
     if writable && !boundary && mods == 0 && symbol < 0xff00 && exclusion.is_none() {
@@ -426,65 +443,191 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
         }
         return 0;
     }
-    let manual = action == "convert";
-    if !(manual || action == "undo" || boundary && exclusion.is_none())
-        || !online()
-        || !allowed(view)
-    {
+    let manual = matches!(action, "convert" | "case" | "translit" | "words" | "expand");
+    if action.is_empty() && (!boundary || exclusion.is_some()) {
         return 0;
+    }
+    let Some(epoch) = online() else {
+        *ed = Editor::default();
+        return 0;
+    };
+    if !allowed(view) {
+        return 0;
+    }
+    if (*ed).epoch != epoch {
+        *ed = Editor {
+            epoch: epoch.clone(),
+            ..Editor::default()
+        };
+    }
+    if !cfg.enabled("learning") || exclusion.is_some() {
+        (*ed).lesson = None;
+    }
+    match action {
+        "minimize" | "maximize" => return window_command(view, action),
+        "switch" => {
+            return language()
+                .is_some_and(|lang| switch(if lang == "RU" { "EN" } else { "RU" }))
+                .into();
+        }
+        "copy-convert" | "copy-translit" | "paste-plain" => {
+            return clipboard(view, ed, action, &epoch);
+        }
+        "accept-rule" | "reject-rule" => {
+            let Some((word, n)) = (*ed).lesson.take() else {
+                return 0;
+            };
+            if n < threshold(&cfg) {
+                return 0;
+            }
+            if action == "accept-rule" && cfg.rule(&word).is_none() {
+                let saved =
+                    config::command(&["put".into(), "rules".into(), word, "keep".into()]).is_ok();
+                tip(
+                    view,
+                    if saved {
+                        "Правило сохранено"
+                    } else {
+                        "Не удалось сохранить правило"
+                    },
+                );
+            }
+            return 1;
+        }
+        _ => {}
     }
     let buf = gtk_text_view_get_buffer(view);
     let (mut a, mut z) = (Iter::default(), Iter::default());
-    let selection = gtk_text_buffer_get_selection_bounds(buf, &mut a, &mut z) != 0;
-    if selection && !manual {
-        return 0;
-    }
+    let selected = gtk_text_buffer_get_selection_bounds(buf, &mut a, &mut z) != 0;
+    let selection = selected.then(|| cursor(buf) == gtk_text_iter_get_offset(&a));
     if action == "undo" {
         let Some(last) = (*ed).undo.take() else {
             return 0;
         };
-        if buf != last.buffer {
+        if buf != last.buffer
+            || selection != last.selection
+            || gtk_text_iter_get_offset(&z) != last.offset + last.tail
+        {
             return 0;
         }
-        if gtk_text_iter_get_offset(&z) == last.offset + 1 {
-            gtk_text_iter_backward_char(&mut z);
-            if !matches!(gtk_text_iter_get_char(&z), 32 | 10) {
+        for _ in 0..last.tail {
+            if gtk_text_iter_backward_char(&mut z) == 0
+                || !matches!(gtk_text_iter_get_char(&z), 32 | 10 | 9)
+            {
                 return 0;
             }
         }
-        if gtk_text_iter_get_offset(&z) != last.offset {
-            return 0;
-        }
-        a = z;
-        for _ in last.new.chars() {
-            if gtk_text_iter_backward_char(&mut a) == 0 {
-                return 0;
+        let start = last.offset - last.new.chars().count() as i32;
+        if !selected {
+            a = z;
+            for _ in last.new.chars() {
+                if gtk_text_iter_backward_char(&mut a) == 0 {
+                    return 0;
+                }
             }
         }
         if !editable(&a, &z) || selected_text(buf, &a, &z).as_ref() != Some(&last.new) {
             return 0;
         }
         replace(buf, &mut a, &mut z, &last.old);
-        if let Some(lang) = last.lang {
-            switch(lang);
+        position(
+            buf,
+            start,
+            start + last.old.chars().count() as i32,
+            selection,
+            last.tail,
+        );
+        if allowed(view) {
+            if let Some(lang) = last.lang {
+                switch(lang);
+            }
+            if last.learn && cfg.enabled("learning") && exclusion.is_none() {
+                let word = last.old.to_lowercase();
+                let n = (*ed)
+                    .lesson
+                    .take()
+                    .filter(|(w, _)| w == &word)
+                    .map_or(1, |(_, n)| n.saturating_add(1));
+                (*ed).lesson = Some((word, n));
+                if n >= threshold(&cfg) {
+                    let keys = cfg.lists.get("hotkeys");
+                    if let (Some(yes), Some(no)) = (
+                        keys.and_then(|m| m.get("accept-rule")),
+                        keys.and_then(|m| m.get("reject-rule")),
+                    ) {
+                        tip(
+                            view,
+                            &format!(
+                                "Оставлять это слово без исправлений?\nДа — {yes}    Нет — {no}"
+                            ),
+                        );
+                    } else {
+                        tip(
+                            view,
+                            "Чтобы сохранить правило, назначьте клавиши\n«accept-rule» и «reject-rule» в настройках.",
+                        );
+                    }
+                }
+            }
         }
         ipc::event("undo");
         return 1;
     }
-    if !selection {
+    if selected && !manual {
+        return 0;
+    }
+    if !selected && action == "words" {
+        tip(view, "Выделите число или сумму в рублях");
+        return 1;
+    }
+    let mut tail = 0;
+    let mut comma = false;
+    if !selected {
         if gtk_text_iter_get_char(&z) != 0
             && !char::from_u32(gtk_text_iter_get_char(&z)).is_some_and(char::is_whitespace)
         {
             return 0;
         }
-        for _ in 0..128 {
-            let mut prev = a;
-            if gtk_text_iter_backward_char(&mut prev) == 0
-                || char::from_u32(gtk_text_iter_get_char(&prev)).is_none_or(char::is_whitespace)
-            {
-                break;
+        if manual {
+            while tail < 32 {
+                let mut prev = z;
+                if gtk_text_iter_backward_char(&mut prev) == 0
+                    || !matches!(gtk_text_iter_get_char(&prev), 32 | 9 | 10)
+                {
+                    break;
+                }
+                z = prev;
+                tail += 1;
             }
-            a = prev;
+        }
+        a = z;
+        if !manual && symbol == 32 && cfg.enabled("double-space") {
+            let mut first = z;
+            if gtk_text_iter_backward_char(&mut first) != 0 && gtk_text_iter_get_char(&first) == 32
+            {
+                let mut word = first;
+                if gtk_text_iter_backward_char(&mut word) != 0
+                    && char::from_u32(gtk_text_iter_get_char(&word))
+                        .is_some_and(char::is_alphabetic)
+                {
+                    a = first;
+                    comma = true;
+                }
+            }
+        }
+        if !comma {
+            for n in 0..=128 {
+                let mut prev = a;
+                if gtk_text_iter_backward_char(&mut prev) == 0
+                    || char::from_u32(gtk_text_iter_get_char(&prev)).is_none_or(char::is_whitespace)
+                {
+                    break;
+                }
+                if n == 128 {
+                    return 0;
+                }
+                a = prev;
+            }
         }
     }
     let Some(input) = selected_text(buf, &a, &z) else {
@@ -497,36 +640,76 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
     if before.is_none() && (xdisplay().is_some() || crate::cinnamon::is_cinnamon()) && !manual {
         return 0;
     }
-    let (out, next) = actions::preview(&cfg, &input, before.unwrap_or("EN"), manual);
-    if out == input || !allowed(view) || out.chars().count() > 1024 || out.contains('\0') {
+    let lang = before.unwrap_or("EN");
+    let (out, next) = match action {
+        "case" => (
+            crate::transform::change_case("invert", &input).unwrap_or_default(),
+            lang.into(),
+        ),
+        "translit" => (
+            crate::transform::translit(&cfg, &input, source(&input)),
+            lang.into(),
+        ),
+        "words" => match crate::transform::words(&input) {
+            Ok(amount) => (amount, lang.into()),
+            Err(e) => {
+                tip(view, &e);
+                return 1;
+            }
+        },
+        _ if comma => (",".into(), lang.into()),
+        _ => actions::preview(&cfg, &input, lang, action == "convert"),
+    };
+    let expansion =
+        (action.is_empty() || action == "expand") && actions::expansion(&cfg, &input, lang);
+    if (action == "expand" || symbol == 0xff09) && !expansion {
         return 0;
     }
-    let offset = gtk_text_iter_get_offset(&a) + out.chars().count() as i32;
-    replace(buf, &mut a, &mut z, &out);
-    if (!selection || cfg.enabled("switch-selection")) && allowed(view) && before.is_some() {
-        switch(&next);
-    }
-    let kind = if manual {
-        "convert"
-    } else if cfg.enabled("expand")
-        && cfg
-            .lists
-            .get("expansions")
-            .is_some_and(|entries| entries.values().any(|v| v == &out))
+    if out == input
+        || out.chars().count() > 1024
+        || out.contains('\0')
+        || online().as_deref() != Some(&epoch)
+        || !allowed(view)
+        || gtk_text_view_get_buffer(view) != buf
+        || selected_text(buf, &a, &z).as_ref() != Some(&input)
+        || !editable(&a, &z)
     {
+        return 0;
+    }
+    let start = gtk_text_iter_get_offset(&a);
+    let offset = start + out.chars().count() as i32;
+    replace(buf, &mut a, &mut z, &out);
+    position(buf, start, offset, selection, tail);
+    let changed = lang != next
+        && (!selected || cfg.enabled("switch-selection"))
+        && allowed(view)
+        && before.is_some()
+        && switch(&next);
+    let kind = if expansion {
         "expand"
-    } else if out.to_lowercase() == input.to_lowercase() {
+    } else if manual {
+        "convert"
+    } else if comma || out.to_lowercase() == input.to_lowercase() {
         "typo"
     } else {
         "auto"
     };
-    (*ed).undo = Some(Undo {
-        buffer: buf,
-        old: input,
-        new: out,
-        offset,
-        lang: before,
-    });
+    if allowed(view) && gtk_text_view_get_buffer(view) == buf {
+        (*ed).undo = Some(Undo {
+            buffer: buf,
+            offset,
+            lang: if changed { before } else { None },
+            selection,
+            tail: if manual { tail } else { 1 },
+            learn: kind == "auto"
+                && cfg.enabled("learning")
+                && input.chars().all(char::is_alphabetic)
+                && input.chars().count() >= 3
+                && cfg.rule(&input).is_none(),
+            old: input,
+            new: out,
+        });
+    }
     ipc::event(kind);
     manual.into()
 }

@@ -58,3 +58,49 @@ pub fn filter(cmd: &str, arg: &str) -> Result<String, String> {
         }
     }
 }
+
+/// Only an explicit binding in the interactive Bash prompt can request
+/// correction. Never take options, paths, command arguments or expansions.
+pub fn readline() -> Result<String, String> {
+    let mut word = String::new();
+    io::stdin()
+        .take(97)
+        .read_to_string(&mut word)
+        .map_err(|_| "Нужен UTF-8")?;
+    let letters = |s: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphabetic() || matches!(c,'а'..='я'|'А'..='Я'|'ё'|'Ё'))
+    };
+    if word.len() > 96 || !letters(&word) {
+        return Ok(String::new());
+    }
+    let mut cfg = Config::load()?;
+    if !cfg.enabled("auto")
+        || cfg
+            .lists
+            .get("exceptions")
+            .is_some_and(|m| m.contains_key("bash") || m.contains_key("/usr/bin/bash"))
+    {
+        return Ok(String::new());
+    }
+    cfg.options.insert("expand".into(), "false".into());
+    let Ok(epoch) = crate::ipc::send("enabled") else {
+        return Ok(String::new());
+    };
+    if !epoch.starts_with("on ") {
+        return Ok(String::new());
+    }
+    let source = if word.is_ascii() { "EN" } else { "RU" };
+    let (out, next) = actions::preview(&cfg, &word, source, false);
+    if out != word
+        && letters(&out)
+        && next != source
+        && crate::ipc::send(&format!("layout {source} {next} {epoch}"))
+            .as_deref()
+            .is_ok_and(|s| s == "ok")
+    {
+        return Ok(out);
+    }
+    Ok(String::new())
+}

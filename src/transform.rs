@@ -22,6 +22,18 @@ const LAT: [&str; 33] = [
     "a", "b", "v", "g", "d", "e", "yo", "zh", "z", "i", "j", "k", "l", "m", "n", "o", "p", "r",
     "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "''", "y", "'", "eh", "yu", "ya",
 ];
+pub fn unambiguous(cfg: &Config) -> bool {
+    let custom = cfg.lists.get("translit");
+    let mut keys = std::collections::BTreeSet::new();
+    CYR.chars().zip(LAT).all(|(ch, lat)| {
+        keys.insert(
+            custom
+                .and_then(|m| m.get(&ch.to_string()))
+                .map_or(lat, String::as_str),
+        )
+    })
+}
+
 pub fn translit(cfg: &Config, text: &str, source: &str) -> String {
     let custom = cfg.lists.get("translit");
     let mut pairs = CYR
