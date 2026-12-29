@@ -82,7 +82,10 @@ fn groups(d: P) -> Vec<Option<&'static str>> {
     }
 }
 pub fn language() -> Option<&'static str> {
-    let d = xdisplay()?;
+    let Some(d) = xdisplay() else {
+        crate::cinnamon::init();
+        return crate::cinnamon::language();
+    };
     let mut state = [0u32; 16];
     // XkbStateRec starts with an unsigned byte holding the effective group.
     if unsafe { XkbGetState(d, 0x100, &mut state) } != 0 {
@@ -94,7 +97,9 @@ pub fn language() -> Option<&'static str> {
         .flatten()
 }
 pub fn switch(lang: &str) -> bool {
-    let Some(d) = xdisplay() else { return false };
+    let Some(d) = xdisplay() else {
+        return crate::cinnamon::switch(lang);
+    };
     let Some(group) = groups(d)
         .iter()
         .position(|v| *v == Some(lang))
@@ -195,6 +200,9 @@ unsafe extern "C" fn attach(_hint: P, _n: u32, values: P, _data: P) -> i32 {
         && g_type_check_instance_is_a(w, gtk_text_view_get_type()) != 0
         && g_object_get_data(w, name).is_null()
     {
+        if xdisplay().is_none() {
+            crate::cinnamon::init();
+        }
         let state = Box::into_raw(Box::<Editor>::default()).cast();
         g_object_set_data_full(w, name, state, drop_state);
         for (signal, handler) in [
@@ -486,7 +494,7 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
         return 0;
     }
     let before = language();
-    if before.is_none() && xdisplay().is_some() && !manual {
+    if before.is_none() && (xdisplay().is_some() || crate::cinnamon::is_cinnamon()) && !manual {
         return 0;
     }
     let (out, next) = actions::preview(&cfg, &input, before.unwrap_or("EN"), manual);

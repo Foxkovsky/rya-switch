@@ -1,4 +1,5 @@
 //! GTK 3 desktop integration. All objects in Tray belong to the GTK main context.
+mod layer;
 mod sni;
 mod sound;
 use crate::config::Config;
@@ -251,6 +252,8 @@ impl State {
 #[derive(Default)]
 struct Shared {
     state: Cell<State>,
+    layered: Cell<bool>,
+    drag: Cell<Option<(i32, i32)>>,
     queue: RefCell<VecDeque<String>>,
     registered: Cell<bool>,
     generation: Cell<u64>,
@@ -292,6 +295,22 @@ unsafe extern "C" fn popup(icon: Ptr, button: u32, time: u32, ptr: Ptr) {
         )
     }
 }
+unsafe extern "C" fn moved(_: Ptr, event: Ptr, ptr: Ptr) -> i32 {
+    let hook = unsafe { &*ptr.cast::<Hook>() };
+    if let Some(anchor) = hook.shared.drag.get()
+        && !hook.shared.state.get().pinned
+    {
+        unsafe {
+            layer::drag(hook.window, event, anchor);
+        }
+    }
+    1
+}
+unsafe extern "C" fn released(_: Ptr, _: Ptr, ptr: Ptr) -> i32 {
+    let hook = unsafe { &*ptr.cast::<Hook>() };
+    hook.shared.drag.set(None);
+    1
+}
 unsafe extern "C" fn clicked(_: Ptr, event: Ptr, ptr: Ptr) -> i32 {
     let hook = unsafe { &*ptr.cast::<Hook>() };
     let (mut button, mut x, mut y) = (0, 0., 0.);
@@ -300,6 +319,10 @@ unsafe extern "C" fn clicked(_: Ptr, event: Ptr, ptr: Ptr) -> i32 {
         match button {
             1 => hook.shared.push("toggle-layout"),
             3 if !hook.shared.state.get().pinned => {
+                if hook.shared.layered.get() {
+                    hook.shared.drag.set(layer::coords(event));
+                    return 1;
+                }
                 gdk_event_get_root_coords(event, &mut x, &mut y);
                 gtk_window_begin_move_drag(
                     hook.window,
@@ -388,6 +411,12 @@ impl Tray {
                 0,
             );
             let event_box = gtk_event_box_new();
+            if icon.is_null() && layer::init(window) {
+                shared.layered.set(true);
+                crate::gtk::gtk_widget_add_events(event_box, (1 << 7) | (1 << 9));
+                hook(event_box, c"motion-notify-event", moved as Ptr, 0);
+                hook(event_box, c"button-release-event", released as Ptr, 0);
+            }
             let label = gtk_label_new(c"".as_ptr());
             gtk_container_set_border_width(event_box, 9);
             gtk_container_add(event_box, label);
@@ -414,6 +443,10 @@ impl Tray {
         if let Some(item) = &self.sni {
             item.notify(event);
         }
+    }
+
+    pub fn can_float(&self) -> bool {
+        !self.icon.is_null() || self.shared.layered.get()
     }
 
     pub fn available(&self) -> bool {
@@ -446,7 +479,8 @@ impl Tray {
             pinned: cfg.enabled("pinned"),
         };
         let previous = self.shared.state.replace(state);
-        let floating = cfg.enabled("floating");
+        // Do not map a focus-stealing Wayland toplevel as a substitute.
+        let floating = cfg.enabled("floating") && self.can_float();
         let autohide = cfg.enabled("autohide");
         if previous.layout != state.layout || floating != self.floating || self.autohide != autohide
         {

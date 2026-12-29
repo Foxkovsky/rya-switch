@@ -17,6 +17,21 @@ use std::{
 };
 use view::View;
 
+#[derive(Default)]
+struct UpdateSchedule(Option<Instant>);
+impl UpdateSchedule {
+    fn due(&self, now: Instant, enabled: bool, busy: bool) -> bool {
+        enabled
+            && !busy
+            && self.0.is_none_or(|last| {
+                now.saturating_duration_since(last) >= Duration::from_secs(86_400)
+            })
+    }
+    fn started(&mut self, now: Instant) {
+        self.0 = Some(now);
+    }
+}
+
 struct Desktop {
     socket: UnixListener,
     view: View,
@@ -28,7 +43,7 @@ struct Desktop {
     undo: Option<(String, String)>,
     last_tick: Instant,
     available: Option<bool>,
-    next_update: Instant,
+    schedule: UpdateSchedule,
     worker: Option<mpsc::Receiver<Result<String, String>>>,
     invalid: bool,
     pending_import: Option<String>,
@@ -53,7 +68,7 @@ pub fn serve() -> Result<(), String> {
             undo: None,
             last_tick: Instant::now(),
             available: None,
-            next_update: Instant::now(),
+            schedule: UpdateSchedule::default(),
             worker: None,
             invalid: false,
             pending_import: None,
@@ -139,24 +154,31 @@ impl Desktop {
             self.reload();
             let lang = editor::language().unwrap_or("—");
             if lang != self.layout {
+                let changed = self.layout != "—" && lang != "—";
                 self.layout = lang.to_owned();
-                if !self.paused && lang != "—" {
+                if !self.paused && changed {
                     let _ = tray::play(&self.cfg, if lang == "RU" { "ru" } else { "en" });
                 }
                 self.render();
+            }
+            if crate::cinnamon::activation_failed() {
+                self.view
+                    .message("Cinnamon не подтвердил смену раскладки. Проверьте источники ввода.");
             }
             self.tray.update(&self.cfg, self.paused, &self.layout);
             let available = self.tray.available();
             if self.available != Some(available) {
                 self.available = Some(available);
-                set(
-                    self.view.no_tray,
-                    if available {
-                        "Значок доступен в системном трее."
-                    } else {
-                        "Трей недоступен. Используйте меню приложений или команду layout-switcher show."
-                    },
-                );
+                let mut hint = if available {
+                    "Значок доступен в системном трее."
+                } else {
+                    "Трей недоступен. Используйте меню приложений или команду layout-switcher show."
+                }
+                .to_owned();
+                if !self.tray.can_float() {
+                    hint.push_str(" Плавающий индикатор недоступен. Для него нужна поддержка GTK Layer Shell.");
+                }
+                set(self.view.no_tray, &hint);
                 self.view.message(if available {
                     "Изменения сохраняются автоматически"
                 } else {
@@ -169,10 +191,11 @@ impl Desktop {
                 self.worker = None;
                 self.view.message(&result.unwrap_or_else(|e| e));
             }
-            if self.cfg.enabled("updates")
-                && self.worker.is_none()
-                && Instant::now() >= self.next_update
-            {
+            if self.schedule.due(
+                Instant::now(),
+                self.cfg.enabled("updates"),
+                self.worker.is_some(),
+            ) {
                 self.dispatch("updates");
             }
         }
@@ -379,9 +402,14 @@ impl Desktop {
                 self.save(&["set", key, state])?;
             }
             "toggle-layout" => {
-                if !editor::switch(if self.layout == "RU" { "EN" } else { "RU" }) {
+                let target = match editor::language() {
+                    Some("EN") => Some("RU"),
+                    Some("RU") => Some("EN"),
+                    _ => None,
+                };
+                if !target.is_some_and(editor::switch) {
                     v.message(
-                        "Выберите RU и EN в настройках рабочего стола. Смена языка требует X11.",
+                        "Убедитесь, что доступны RU и EN. Нужен X11 или служба раскладок Cinnamon.",
                     );
                 }
             }
@@ -485,7 +513,7 @@ impl Desktop {
                 v.message("Проверяем данные APT…");
                 let cfg = self.cfg.clone();
                 self.worker(move || actions::updates(&cfg))?;
-                self.next_update = Instant::now() + Duration::from_secs(86400);
+                self.schedule.started(Instant::now());
             }
             "export" | "import" => {
                 let file = read(v.file);
@@ -514,5 +542,25 @@ impl Desktop {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn daily_updates_respect_consent_and_the_running_worker() {
+        let start = Instant::now();
+        let mut schedule = UpdateSchedule::default();
+        assert!(!schedule.due(start, false, false));
+        assert!(schedule.due(start, true, false));
+        schedule.started(start);
+        let tomorrow = start + Duration::from_secs(24 * 60 * 60);
+        assert!(!schedule.due(tomorrow - Duration::from_secs(1), true, false));
+        assert!(!schedule.due(tomorrow, false, false));
+        assert!(!schedule.due(tomorrow, true, true));
+        assert!(schedule.due(tomorrow, true, false));
+        schedule.started(tomorrow);
+        assert!(!schedule.due(tomorrow, true, false));
     }
 }

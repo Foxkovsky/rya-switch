@@ -2,7 +2,8 @@
 
 python3 -B tools/check-editor.py "$PWD/target/debug/layout-switcher"
 
-В Wayland проверяется замена текста. Смена системной раскладки не проверяется.
+По умолчанию проверяются X11 и замена текста во вложенном Muffin.
+С --cinnamon проверяются текст и активный источник во вложенном Cinnamon Wayland.
 """
 import argparse
 from contextlib import contextmanager
@@ -46,7 +47,38 @@ def process(args, **kw):
                 child.wait(timeout=3)
 
 
-def probe(workspace, binary):
+def bus_call(kind, name, path, method, *args):
+    address = os.environ[f"DBUS_{kind.upper()}_BUS_ADDRESS"]
+    result = sp.run(["busctl", "--address=" + address, "--json=short", "call", name, path,
+                     name, method, *args], capture_output=True, text=True, timeout=3)
+    return None if result.returncode else json.loads(result.stdout)["data"][0]
+
+
+def cinnamon_source():
+    rows = bus_call("session", "org.Cinnamon", "/org/Cinnamon", "GetInputSources") or []
+    active = [row[1] for row in rows if row[0] == "xkb" and row[-1]]
+    return active[0] if len(active) == 1 else None
+
+
+@contextmanager
+def private_bus(runtime, kind):
+    # No service directories: neither bus can activate host session services.
+    sock = runtime / (kind + ".sock")
+    config = Path(kind + ".conf")
+    config.write_text(f'<busconfig><type>{kind}</type><listen>unix:path={sock}</listen>'
+                      '<auth>EXTERNAL</auth><policy context="default"><allow user="*"/>'
+                      '<allow own="*"/><allow send_destination="*"/><allow receive_sender="*"/>'
+                      '</policy></busconfig>')
+    os.environ[f"DBUS_{kind.upper()}_BUS_ADDRESS"] = f"unix:path={sock}"
+    with process(["dbus-daemon", "--nofork", "--nopidfile", f"--config-file={config}"]) as bus:
+        wait_until(sock.is_socket, "D-Bus " + kind)
+        owner = bus_call(kind, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+                         "GetConnectionUnixProcessID", "s", "org.freedesktop.DBus")
+        require(bus.poll() is None and owner == bus.pid, "Чужая шина D-Bus")
+        yield
+
+
+def probe(workspace, binary, cinnamon):
     # Refuse to touch XKB unless this is the private desktop created by the caller.
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     require(os.environ.get("AGENT_WORKSPACE_ID") == workspace
@@ -55,6 +87,8 @@ def probe(workspace, binary):
             and re.fullmatch(r"layout-editor-[a-f0-9]{16}", workspace)
             and os.environ.get("XAUTHORITY") == str(runtime / "Xauthority")
             and Path.home() == Path.cwd() / "home"
+            and all(Path(os.environ[k]).resolve().parent == Path.cwd() for k in
+                    ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR"))
             and re.fullmatch(r":\d+", os.environ.get("DISPLAY", "")),
             "Не подтверждён изолированный профиль")
     sp.run(["setxkbmap", "-option", "", "-layout", "us,ru"], check=True)
@@ -62,6 +96,7 @@ def probe(workspace, binary):
     xtest = ctypes.CDLL("libXtst.so.6")
     x.XOpenDisplay.restype = ctypes.c_void_p
     x.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_void_p]
+    x.XkbLockGroup.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
     xtest.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
     display = ctypes.c_void_p(x.XOpenDisplay(None))
     require(display.value, "Нет дисплея Xvfb")
@@ -114,7 +149,8 @@ def probe(workspace, binary):
                 return target.name in props
             log = trace.read_text(errors="replace")
             focus = re.findall(r"wl_keyboard[#@]\d+\.(enter|leave)\(", log)
-            return "muffin" in props and target.name in log and focus[-1:] == ["enter"]
+            shell = "cinnamon" if cinnamon else "muffin"
+            return shell in props and target.name in log and focus[-1:] == ["enter"]
 
         def key(code, down):
             require(focused(), "Изменился фокус окна")
@@ -143,8 +179,28 @@ def probe(workspace, binary):
         require(group() == 0, "Ожидалась исходная раскладка EN в Xvfb")
         ghbdtn = [42, 43, 56, 40, 28, 57]
         hello = [43, 26, 46, 46, 32]
+        if cinnamon:
+            require(cinnamon_source() == "us", "Ожидался источник us")
         type_word(ghbdtn)
         save("привет ")
+        if cinnamon:
+            wait_until(lambda: cinnamon_source() == "ru", "Cinnamon EN → RU")
+            print("Cinnamon EN → RU. Для ввода руддщ устанавливаем RU во внешнем Xvfb.", flush=True)
+            # Nested Cinnamon consumes XTest keys with the parent X server's group.
+            require(focused() and x.XkbLockGroup(display, 256, 1), "Не удалось подготовить Xvfb")
+            x.XSync(display, False)
+            time.sleep(0.25)
+            for code in hello:
+                key(code, True)
+                key(code, False)
+            save("привет руддщ")
+            require(cinnamon_source() == "ru", "Источник изменился до пробела")
+            key(65, True)
+            key(65, False)
+            save("привет hello ")
+            wait_until(lambda: cinnamon_source() == "us", "Cinnamon RU → EN")
+            print("Cinnamon RU → EN", flush=True)
+            return
         if compositor:
             print("В Wayland проверен только текст. Системная раскладка не проверялась.", flush=True)
             return
@@ -174,6 +230,19 @@ def probe(workspace, binary):
         save("привет hello ghbdtn ghbdtn привет hello ")
 
     try:
+        if cinnamon:
+            os.environ.update(GSETTINGS_BACKEND="keyfile", XDG_CURRENT_DESKTOP="X-Cinnamon",
+                              PULSE_SERVER=f"unix:{runtime}/none", PIPEWIRE_REMOTE="missing")
+            with private_bus(runtime, "session"), private_bus(runtime, "system"):
+                for key in ("enabled-applets", "enabled-extensions", "enabled-desklets"):
+                    sp.run(["gsettings", "set", "org.cinnamon", key, "[]"], check=True)
+                sp.run(["gsettings", "set", "org.cinnamon.desktop.input-sources", "sources",
+                        "[('xkb', 'us'), ('xkb', 'ru')]"], check=True)
+                with process(["cinnamon", "--wayland", "--nested", "--no-x11", "--sm-disable"]) as shell:
+                    wait_until(lambda: (runtime / "wayland-0").is_socket()
+                               and cinnamon_source() == "us", "Cinnamon")
+                    input_test("wayland", shell)
+            return
         input_test("x11")
         with process(["muffin", "--wayland", "--nested", "--no-x11", "--sm-disable"]) as compositor:
             wait_until(lambda: (runtime / "wayland-0").is_socket(), "Muffin")
@@ -183,7 +252,7 @@ def probe(workspace, binary):
         x.XCloseDisplay(display)
 
 
-def isolated(root, binary):
+def isolated(root, binary, cinnamon):
     # This Mint installation bundles Openbox against an older libxml2.
     # Only the test process resolves the window-manager command to Metacity.
     tools = Path.home() / ".local/share/agent-workspace-linux/bin"
@@ -202,6 +271,8 @@ def isolated(root, binary):
 
     # A headless MCP server owns the entire lifecycle, including teardown on failure.
     command = [sys.executable, "-B", str(Path(__file__).resolve()), str(binary), "--workspace", workspace]
+    if cinnamon:
+        command.append("--cinnamon")
     actions = [("workspace_start", dict(acknowledge_hidden_workspace=True, open_viewer=False,
                                        purpose="Layout Switcher Xed smoke test", session={"backend": "x11"})),
                ("workspace_run_app", dict(cwd=str(root), timeout_ms=40000, kill_on_timeout=True,
@@ -237,6 +308,7 @@ def isolated(root, binary):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("binary", type=Path, help="Абсолютный путь к layout-switcher")
+    parser.add_argument("--cinnamon", action="store_true", help="Проверить Cinnamon Wayland и обе раскладки")
     parser.add_argument("--workspace", help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
@@ -244,9 +316,9 @@ if __name__ == "__main__":
                 "Нужен абсолютный путь к исполняемому файлу")
         require(args.binary.with_name("liblayout_switcher.so").is_file(), "Нет модуля GTK 3 рядом с программой")
         if args.workspace:
-            probe(args.workspace, args.binary)
+            probe(args.workspace, args.binary, args.cinnamon)
         else:
             with tempfile.TemporaryDirectory(prefix="layout-editor-") as tmp:
-                isolated(Path(tmp).resolve(), args.binary)
+                isolated(Path(tmp).resolve(), args.binary, args.cinnamon)
     except (OSError, RuntimeError, sp.SubprocessError, KeyError, ValueError) as error:
         sys.exit(f"Проверка прервана — {error}")

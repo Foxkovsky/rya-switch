@@ -1,0 +1,336 @@
+//! Cinnamon's native input-source service for a GTK Wayland client.
+//! The GTK thread keeps one asynchronous proxy. Never wait for the shell on a key press.
+#![allow(unsafe_op_in_unsafe_fn)]
+use crate::gtk::{P, g_object_unref, g_signal_connect_data, g_timeout_add};
+use std::cell::{Cell, OnceCell};
+use std::ffi::{CStr, c_char};
+use std::ptr::{null, null_mut};
+
+type Str = *const c_char;
+type Callback = unsafe extern "C" fn(P, P, P);
+#[link(name = "libgio-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
+unsafe extern "C" {
+    fn g_dbus_proxy_new_for_bus(
+        kind: i32,
+        flags: i32,
+        info: P,
+        name: Str,
+        path: Str,
+        interface: Str,
+        cancel: P,
+        ready: Callback,
+        data: P,
+    );
+    fn g_dbus_proxy_new_for_bus_finish(result: P, error: P) -> P;
+    fn g_dbus_proxy_call(
+        proxy: P,
+        method: Str,
+        args: P,
+        flags: i32,
+        timeout: i32,
+        cancel: P,
+        ready: Callback,
+        data: P,
+    );
+    fn g_dbus_proxy_call_finish(proxy: P, result: P, error: P) -> P;
+}
+#[link(name = "libglib-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
+unsafe extern "C" {
+    fn g_variant_is_of_type(v: P, ty: Str) -> i32;
+    fn g_variant_get_child_value(v: P, index: usize) -> P;
+    fn g_variant_n_children(v: P) -> usize;
+    fn g_variant_get_int32(v: P) -> i32;
+    fn g_variant_get_boolean(v: P) -> i32;
+    fn g_variant_get_string(v: P, len: P) -> Str;
+    fn g_variant_unref(v: P);
+    fn g_variant_new(format: Str, ...) -> P;
+    #[cfg(test)]
+    fn g_variant_parse(kind: Str, text: Str, limit: Str, end: P, error: P) -> P;
+}
+
+struct Value(P);
+impl Drop for Value {
+    fn drop(&mut self) {
+        unsafe { g_variant_unref(self.0) }
+    }
+}
+impl Value {
+    unsafe fn child(&self, n: usize) -> Value {
+        Value(g_variant_get_child_value(self.0, n))
+    }
+    unsafe fn bytes(&self) -> &[u8] {
+        CStr::from_ptr(g_variant_get_string(self.0, null_mut())).to_bytes()
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct Sources {
+    current: Option<&'static str>,
+    ru: Option<i32>,
+    en: Option<i32>,
+}
+
+// org.Cinnamon.GetInputSources returns type, id, index, four descriptive
+// strings, XKB layout, variant, preferences, duplicate number and active flag.
+unsafe fn parse(value: Value) -> Option<Sources> {
+    if g_variant_is_of_type(value.0, c"(a(ssisssssssib))".as_ptr()) == 0 {
+        return None;
+    }
+    let list = value.child(0);
+    let count = g_variant_n_children(list.0);
+    if count > 128 {
+        return None;
+    }
+    let mut result = Sources::default();
+    for i in 0..count {
+        let row = list.child(i);
+        let active = g_variant_get_boolean(row.child(11).0) != 0;
+        let index = g_variant_get_int32(row.child(2).0);
+        if index < 0 {
+            return None;
+        }
+        let (lang, slot) = match (row.child(0).bytes(), row.child(7).bytes()) {
+            (b"xkb", b"us" | b"gb") => ("EN", &mut result.en),
+            (b"xkb", b"ru") => ("RU", &mut result.ru),
+            _ if active => return None,
+            _ => continue,
+        };
+        // Do not guess which variant a user with multiple matching sources intended.
+        if slot.replace(index).is_some() || active && result.current.replace(lang).is_some() {
+            return None;
+        }
+    }
+    if result.ru.is_some() && result.ru == result.en {
+        return None;
+    }
+    result.current?;
+    Some(result)
+}
+
+struct Proxy(P);
+impl Drop for Proxy {
+    fn drop(&mut self) {
+        unsafe { g_object_unref(self.0) }
+    }
+}
+thread_local! {
+    static STARTED: Cell<bool> = const { Cell::new(false) };
+    static PROXY: OnceCell<Proxy> = const { OnceCell::new() };
+    static SOURCES: Cell<Option<Sources>> = const { Cell::new(None) };
+    static EPOCH: Cell<usize> = const { Cell::new(0) };
+    static RETRIES: Cell<u8> = const { Cell::new(0) };
+    static RETRY_SCHEDULED: Cell<bool> = const { Cell::new(false) };
+    static PENDING: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static FAILED: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "C" fn retry(_: P) -> i32 {
+    RETRY_SCHEDULED.set(false);
+    if RETRIES.get() != 0 {
+        PROXY.with(|slot| {
+            if let Some(proxy) = slot.get() {
+                refresh(proxy.0);
+            } else {
+                STARTED.set(false);
+                init();
+            }
+        });
+    }
+    0
+}
+
+unsafe fn transient_failure() {
+    SOURCES.set(None);
+    if PENDING.take().is_some() {
+        FAILED.set(true);
+    }
+    let count = RETRIES.get();
+    if count < 3 && !RETRY_SCHEDULED.replace(true) {
+        RETRIES.set(count + 1);
+        g_timeout_add(500 << count, retry, null_mut());
+    }
+}
+
+unsafe extern "C" fn loaded(proxy: P, result: P, generation: P) {
+    let v = g_dbus_proxy_call_finish(proxy, result, null_mut());
+    let value = (!v.is_null()).then(|| Value(v));
+    if EPOCH.get() != generation as usize {
+        return;
+    }
+    let Some(value) = value else {
+        transient_failure();
+        return;
+    };
+    RETRIES.set(0);
+    let sources = parse(value);
+    SOURCES.set(sources);
+    if let Some(expected) = PENDING.take() {
+        FAILED.set(sources.and_then(|s| s.current) != Some(expected));
+    }
+}
+unsafe fn refresh(proxy: P) {
+    let id = EPOCH.get().wrapping_add(1);
+    EPOCH.set(id);
+    g_dbus_proxy_call(
+        proxy,
+        c"GetInputSources".as_ptr(),
+        null_mut(),
+        1,
+        1000,
+        null_mut(),
+        loaded,
+        id as P,
+    );
+}
+unsafe extern "C" fn owner(proxy: P, _: P, _: P) {
+    SOURCES.set(None);
+    RETRIES.set(0);
+    refresh(proxy);
+}
+unsafe extern "C" fn signal(proxy: P, _: Str, name: Str, _: P, _: P) {
+    match CStr::from_ptr(name).to_bytes() {
+        b"InputSourcesChanged" => {
+            SOURCES.set(None);
+            refresh(proxy);
+        }
+        b"CurrentInputSourceChanged" => refresh(proxy),
+        _ => {}
+    }
+}
+unsafe extern "C" fn ready(_: P, result: P, _: P) {
+    let proxy = g_dbus_proxy_new_for_bus_finish(result, null_mut());
+    if proxy.is_null() {
+        transient_failure();
+        return;
+    }
+    if PROXY.with(|slot| slot.set(Proxy(proxy))).is_err() {
+        return;
+    }
+    g_signal_connect_data(
+        proxy,
+        c"notify::g-name-owner".as_ptr(),
+        owner as *const (),
+        null_mut(),
+        null(),
+        0,
+    );
+    g_signal_connect_data(
+        proxy,
+        c"g-signal".as_ptr(),
+        signal as *const (),
+        null_mut(),
+        null(),
+        0,
+    );
+    refresh(proxy);
+}
+
+pub fn is_cinnamon() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .any(|s| s.eq_ignore_ascii_case("X-Cinnamon") || s.eq_ignore_ascii_case("Cinnamon"))
+}
+pub fn init() {
+    if STARTED.replace(true) || !is_cinnamon() {
+        return;
+    }
+    let service = c"org.Cinnamon".as_ptr();
+    // G_BUS_TYPE_SESSION, DO_NOT_LOAD_PROPERTIES | DO_NOT_AUTO_START.
+    unsafe {
+        g_dbus_proxy_new_for_bus(
+            2,
+            1 | 4,
+            null_mut(),
+            service,
+            c"/org/Cinnamon".as_ptr(),
+            service,
+            null_mut(),
+            ready,
+            null_mut(),
+        );
+    }
+}
+pub fn activation_failed() -> bool {
+    FAILED.take()
+}
+pub fn language() -> Option<&'static str> {
+    SOURCES.get()?.current
+}
+unsafe extern "C" fn activated(proxy: P, result: P, _: P) {
+    let v = g_dbus_proxy_call_finish(proxy, result, null_mut());
+    if !v.is_null() {
+        g_variant_unref(v);
+    }
+    refresh(proxy);
+}
+pub fn switch(lang: &str) -> bool {
+    let Some(s) = SOURCES.get() else { return false };
+    // A rapid undo must send the reverse request even if the previous
+    // activation has not yet been confirmed by the shell.
+    if PENDING.get().or(s.current) == Some(lang) {
+        return true;
+    }
+    let (target, index) = match lang {
+        "RU" => ("RU", s.ru),
+        "EN" => ("EN", s.en),
+        _ => return false,
+    };
+    let Some(index) = index else {
+        return false;
+    };
+    PROXY.with(|slot| {
+        let Some(proxy) = slot.get() else {
+            return false;
+        };
+        EPOCH.set(EPOCH.get().wrapping_add(1));
+        PENDING.set(Some(target));
+        FAILED.set(false);
+        unsafe {
+            // g_dbus_proxy_call consumes the floating tuple. Report a change only
+            // when a later GetInputSources confirms the new current source.
+            g_dbus_proxy_call(
+                proxy.0,
+                c"ActivateInputSourceIndex".as_ptr(),
+                g_variant_new(c"(i)".as_ptr(), index),
+                1,
+                1000,
+                null_mut(),
+                activated,
+                null_mut(),
+            );
+        }
+        true
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample(text: &str) -> Option<Sources> {
+        let raw = std::ffi::CString::new(text).unwrap();
+        unsafe {
+            let v = g_variant_parse(null(), raw.as_ptr(), null(), null_mut(), null_mut());
+            assert!(!v.is_null());
+            parse(Value(v))
+        }
+    }
+    #[test]
+    fn uses_actual_indices_and_checks_the_active_source() {
+        let input = "([('xkb','ru',4,'','','','','ru','','',0,false),('xkb','us',2,'','','','','us','','',0,true)],)";
+        assert_eq!(
+            sample(input),
+            Some(Sources {
+                current: Some("EN"),
+                ru: Some(4),
+                en: Some(2)
+            })
+        );
+        assert_eq!(sample(&input.replace("true", "false")), None);
+        assert_eq!(sample(&input.replace("false", "true")), None);
+        assert_eq!(sample(&input.replace("'us'", "'de'")), None);
+        assert_eq!(sample(&input.replace("'ru'", "'gb'")), None);
+        assert_eq!(sample(&input.replace("'xkb'", "'ibus'")), None);
+        assert_eq!(sample(&input.replace(",4,", ",2,")), None);
+        assert_eq!(sample("(true,)"), None);
+    }
+}
