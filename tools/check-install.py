@@ -1,0 +1,207 @@
+"""Проверить доверенный .tar.gz и соседнюю .sha256 в одноразовом профиле.
+
+С --gui используется отдельный скрытый рабочий стол agent-workspace-linux.
+Клавиатура и мышь не используются.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess as sp
+import sys
+import tarfile
+import tempfile
+import time
+import uuid
+
+
+NAME = "layout-switcher"
+DESKTOP = NAME + ".desktop"
+FILES = {NAME, "liblayout_switcher.so", "build.json", DESKTOP, "install.md", "install.py"}
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def unpack(archive, directory):
+    with archive.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    check(Path(str(archive) + ".sha256").read_text().strip() == digest + "  " + archive.name,
+          "Не совпадает SHA-256 или имя архива")
+    stem = archive.name.removesuffix(".tar.gz")
+    check(re.fullmatch(r"layout-switcher-\d+\.\d+\.\d+-[a-f0-9]{12}-linux-x86_64", stem),
+          "Неверное имя пакета")
+    with tarfile.open(archive, "r:gz") as tar:
+        check(len(tar.getmembers()) == len(FILES)
+              and {m.name for m in tar} == {stem + "/" + name for name in FILES}
+              and all(m.isfile() and m.size <= 64 * 1024 * 1024 for m in tar),
+              "Неожиданный состав пакета")
+        tar.extractall(directory, filter="data")
+    bundle = directory / stem
+    info = json.loads((bundle / "build.json").read_bytes())
+    check(stem == f"{NAME}-{info['version']}-{info['commit'][:12]}-linux-x86_64",
+          "Версия или коммит не совпадают с именем файла")
+    print(f"{info['version']}  {info['commit']}  SHA-256 {digest}")
+    return bundle
+
+
+def exercise(env, current, previous, gui):
+    home = Path(env["HOME"])
+    data = Path(env["XDG_DATA_HOME"])
+    config = Path(env["XDG_CONFIG_HOME"])
+    profile = config / NAME
+    login = config / "autostart" / DESKTOP
+    cli = home / ".local/bin" / NAME
+    lib = home / ".local/lib" / NAME
+    menu = data / "applications" / DESKTOP
+    expected_version = json.loads((current / "build.json").read_bytes())["version"]
+
+    def run(*cmd, expect=True, text=""):
+        result = sp.run(cmd, env=env, cwd=home, timeout=12, text=True, input=text, capture_output=True)
+        check((result.returncode == 0) == expect, f"Ошибка команды {cmd}. {result.stderr}")
+        return result.stdout.strip()
+
+    def setup(action, bundle=current, **kwargs):
+        run(sys.executable, "-B", bundle / "install.py", action, **kwargs)
+
+    def first_start():
+        check(cli.resolve() == lib / NAME and (lib / "liblayout_switcher.so").is_file(),
+              "Нет команды или соседнего модуля")
+        check(menu.is_file() and str(lib / NAME) in menu.read_text(), "Неверный пункт меню")
+        run("desktop-file-validate", menu)
+        check(run(cli, "status") == "Остановлен", "Самопроизвольный запуск")
+        for key in ("autostart", "diary", "history", "history-persist"):
+            check(run(cli, "get", key) == "false", f"Самопроизвольное включение {key}")
+        check(not login.exists(), "Создан автозапуск")
+        check(run(cli, "convert", "EN", text="ghbdtn") == "привет", "Не работает CLI")
+
+    def launch():
+        # Use the installed desktop file by ID, without adding ~/.local/bin to PATH.
+        run("gtk-launch", NAME)
+        for _ in range(60):
+            time.sleep(0.08)
+            status = run(cli, "status")
+            if "окно открыто" in status:
+                pid = re.search(r"\bPID (\d+)", status)[1]
+                check(Path(f"/proc/{pid}/exe").samefile(lib / NAME), "Запущена другая копия")
+                windows = run("xdotool", "search", "--onlyvisible", "--all", "--pid", pid,
+                              "--name", "^Layout Switcher$")
+                check(len(windows.splitlines()) == 1, "Нужно ровно одно окно")
+                print("Меню XDG —", status)
+                return
+        raise ValueError("Пункт меню не открыл окно")
+
+    if not gui:
+        for collision in (cli, menu):
+            collision.parent.mkdir(parents=True, exist_ok=True)
+            collision.write_text("foreign")
+            setup("install", expect=False)
+            check(collision.read_text() == "foreign" and not lib.exists(), "Затёрт чужой файл")
+            collision.unlink()
+    setup("install", previous)
+    first_start()
+    if gui:
+        launch()
+    run(cli, "put", "rules", "example", "keep")
+    run(cli, "set", "autostart", "true")
+    before = (profile / "config.json").read_bytes()
+    check(login.is_file(), "Нет записи автозапуска")
+    setup("install")
+    check(run(cli, "--version") == "Layout Switcher " + expected_version, "Старая версия")
+    check((profile / "config.json").read_bytes() == before and login.is_file(),
+          "Обновление изменило профиль")
+    check(run(cli, "status") == "Остановлен", "Старый процесс остался после обновления")
+    print("Установка, настройки и замена предыдущей копии — успешно")
+    if gui:
+        launch()
+    extra = lib / "foreign"
+    extra.write_text("keep")
+    setup("uninstall", expect=False)
+    check(extra.read_text() == "keep" and cli.is_file(), "Затёрт посторонний файл")
+    extra.unlink()
+    if not gui:
+        run(cli, "diary", "enable")
+        run(cli, "diary", "add", text="вымышленная запись")
+        run(cli, "history", "enable")
+        run(cli, "set", "history-persist", "true")
+        run(cli, "history", "add", text="тестовая копия")
+    setup("uninstall")
+    check(not any(os.path.lexists(p) for p in (cli, lib, menu, login)), "Файлы программы остались")
+    check(run(current / NAME, "status") == "Остановлен", "Процесс остался после удаления")
+    check(json.loads(run(current / NAME, "list", "rules")) == {"example": "keep"},
+          "Обычное удаление повредило профиль")
+    if not gui:
+        for name in ("diary", "history"):
+            check(json.loads(run(current / NAME, name, "status"))["entries"] == 1,
+                  "Обычное удаление повредило записи")
+    setup("purge")
+    check(not profile.exists(), "После очистки остались данные")
+    setup("install")
+    first_start()
+    if gui:
+        launch()
+    setup("purge")
+    check(not any(os.path.lexists(p) for p in (cli, lib, menu, login, profile)),
+          "Остатки после повторной установки")
+    print("Удаление, очистка и повторная чистая установка — успешно")
+
+
+def isolated(root, bundle, previous):
+    # The existing Xed harness already handles the AWL lifecycle and teardown.
+    harness = runpy.run_path(str(Path(__file__).with_name("check-editor.py")))
+    root.mkdir(mode=0o700)
+    harness["isolated"](root, bundle, False, script=__file__, extra=("--previous", str(previous)))
+
+
+def desktop(workspace, bundle, previous):
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    check(os.environ.get("AGENT_WORKSPACE_ID") == workspace
+          and re.fullmatch(r"layout-editor-[a-f0-9]{16}", workspace)
+          and runtime.name == workspace and runtime.parent.name == "agent-workspace-linux"
+          and (runtime / "control.sock").is_socket()
+          and os.environ.get("XAUTHORITY") == str(runtime / "Xauthority")
+          and all(Path(os.environ[k]).resolve().parent == Path.cwd() for k in
+                  ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR"))
+          and re.fullmatch(r":\d+", os.environ.get("DISPLAY", "")),
+          "Не подтверждён изолированный профиль")
+    tools = runpy.run_path(str(Path(__file__).with_name("check-editor.py")))
+    with tools["private_bus"](runtime, "session"), tools["private_bus"](runtime, "system"):
+        env = dict(os.environ, GDK_BACKEND="x11", NO_AT_BRIDGE="1", PATH="/usr/bin:/bin",
+                   XDG_CONFIG_DIRS=str(Path.cwd()), XDG_DATA_DIRS="/usr/share")
+        exercise(env, bundle, previous, True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--previous", type=Path, help="Старая версия для обновления")
+    parser.add_argument("--gui", action="store_true", help="Дополнительно проверить меню на X11")
+    parser.add_argument("--workspace", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if args.workspace:
+        return desktop(args.workspace, args.archive, args.previous)
+    with tempfile.TemporaryDirectory(prefix="layout-check-") as tmp:
+        root = Path(tmp).resolve()
+        env = dict(PATH="/usr/bin:/bin", LANG="C.UTF-8")
+        for key in ("HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CONFIG_DIRS", "XDG_RUNTIME_DIR",
+                    "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR"):
+            folder = root / ("Проба с пробелами" if key == "HOME" else key)
+            folder.mkdir(mode=0o700)
+            env[key] = str(folder)
+        bundle = unpack(args.archive.resolve(), root / "new")
+        previous = unpack(args.previous.resolve(), root / "old") if args.previous else bundle
+        exercise(env, bundle, previous, False)
+        if args.gui:
+            isolated(root / "desktop", bundle, previous)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, RuntimeError, ValueError, KeyError, sp.SubprocessError, tarfile.TarError) as error:
+        sys.exit(f"Проверка прервана. {error}")

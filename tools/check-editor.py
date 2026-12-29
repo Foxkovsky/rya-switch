@@ -78,7 +78,7 @@ def private_bus(runtime, kind):
         yield
 
 
-def probe(workspace, binary, cinnamon):
+def ensure_desktop(workspace):
     # Refuse to touch XKB unless this is the private desktop created by the caller.
     runtime = Path(os.environ["XDG_RUNTIME_DIR"])
     require(os.environ.get("AGENT_WORKSPACE_ID") == workspace
@@ -91,6 +91,26 @@ def probe(workspace, binary, cinnamon):
                     ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "TMPDIR"))
             and re.fullmatch(r":\d+", os.environ.get("DISPLAY", "")),
             "Не подтверждён изолированный профиль")
+    return runtime
+
+
+@contextmanager
+def cinnamon_desktop(runtime):
+    os.environ.update(GSETTINGS_BACKEND="keyfile", XDG_CURRENT_DESKTOP="X-Cinnamon",
+                      PULSE_SERVER=f"unix:{runtime}/none", PIPEWIRE_REMOTE="missing")
+    with private_bus(runtime, "session"), private_bus(runtime, "system"):
+        for key in ("enabled-applets", "enabled-extensions", "enabled-desklets"):
+            sp.run(["gsettings", "set", "org.cinnamon", key, "[]"], check=True)
+        sp.run(["gsettings", "set", "org.cinnamon.desktop.input-sources", "sources",
+                "[('xkb', 'us'), ('xkb', 'ru')]"], check=True)
+        with process(["cinnamon", "--wayland", "--nested", "--no-x11", "--sm-disable"]) as shell:
+            wait_until(lambda: (runtime / "wayland-0").is_socket()
+                       and cinnamon_source() == "us", "Cinnamon")
+            yield shell
+
+
+def probe(workspace, binary, cinnamon):
+    runtime = ensure_desktop(workspace)
     sp.run(["setxkbmap", "-option", "", "-layout", "us,ru"], check=True)
     x = ctypes.CDLL("libX11.so.6")
     xtest = ctypes.CDLL("libXtst.so.6")
@@ -231,17 +251,8 @@ def probe(workspace, binary, cinnamon):
 
     try:
         if cinnamon:
-            os.environ.update(GSETTINGS_BACKEND="keyfile", XDG_CURRENT_DESKTOP="X-Cinnamon",
-                              PULSE_SERVER=f"unix:{runtime}/none", PIPEWIRE_REMOTE="missing")
-            with private_bus(runtime, "session"), private_bus(runtime, "system"):
-                for key in ("enabled-applets", "enabled-extensions", "enabled-desklets"):
-                    sp.run(["gsettings", "set", "org.cinnamon", key, "[]"], check=True)
-                sp.run(["gsettings", "set", "org.cinnamon.desktop.input-sources", "sources",
-                        "[('xkb', 'us'), ('xkb', 'ru')]"], check=True)
-                with process(["cinnamon", "--wayland", "--nested", "--no-x11", "--sm-disable"]) as shell:
-                    wait_until(lambda: (runtime / "wayland-0").is_socket()
-                               and cinnamon_source() == "us", "Cinnamon")
-                    input_test("wayland", shell)
+            with cinnamon_desktop(runtime) as shell:
+                input_test("wayland", shell)
             return
         input_test("x11")
         with process(["muffin", "--wayland", "--nested", "--no-x11", "--sm-disable"]) as compositor:
@@ -252,7 +263,7 @@ def probe(workspace, binary, cinnamon):
         x.XCloseDisplay(display)
 
 
-def isolated(root, binary, cinnamon):
+def isolated(root, binary, cinnamon, *, script=None, extra=(), timeout=40):
     # This Mint installation bundles Openbox against an older libxml2.
     # Only the test process resolves the window-manager command to Metacity.
     tools = Path.home() / ".local/share/agent-workspace-linux/bin"
@@ -270,13 +281,14 @@ def isolated(root, binary, cinnamon):
     wm.chmod(0o700)
 
     # A headless MCP server owns the entire lifecycle, including teardown on failure.
-    command = [sys.executable, "-B", str(Path(__file__).resolve()), str(binary), "--workspace", workspace]
+    command = [sys.executable, "-B", str(Path(script or __file__).resolve()), str(binary), "--workspace", workspace]
     if cinnamon:
         command.append("--cinnamon")
+    command.extend(extra)
     actions = [("workspace_start", dict(acknowledge_hidden_workspace=True, open_viewer=False,
                                        purpose="Layout Switcher Xed smoke test", session={"backend": "x11"})),
-               ("workspace_run_app", dict(cwd=str(root), timeout_ms=40000, kill_on_timeout=True,
-                                          command=command)),
+               ("workspace_run_app", dict(cwd=str(root), timeout_ms=timeout * 1000, tail_bytes=65536,
+                                          kill_on_timeout=True, command=command)),
                ("workspace_stop", {}), ("workspace_cleanup_stale", {})]
     messages = [dict(id=1, method="initialize", params=dict(protocolVersion="2025-06-18", capabilities={},
                                                             clientInfo=dict(name="layout-probe", version="1"))),
@@ -287,7 +299,7 @@ def isolated(root, binary, cinnamon):
     data = "".join(json.dumps(dict(jsonrpc="2.0", **msg)) + "\n" for msg in messages)
     try:
         result = sp.run([tools / "awl", "mcp", "--headless"], input=data, text=True, env=env,
-                        stdout=sp.PIPE, check=True, timeout=100)
+                        stdout=sp.PIPE, check=True, timeout=timeout + 60)
     finally:
         # A timeout or interrupt can kill the MCP transport before workspace_stop.
         socket = Path(env["XDG_RUNTIME_DIR"]) / "agent-workspace-linux" / workspace / "control.sock"
