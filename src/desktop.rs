@@ -139,6 +139,7 @@ impl Desktop {
                     }
                     "ok".to_string()
                 }
+                _ if crate::cinnamon::activation_event(&cmd) => continue,
                 _ if cmd.starts_with("event ") => {
                     let event = &cmd[6..];
                     self.tray.key_activity();
@@ -179,10 +180,6 @@ impl Desktop {
                 }
                 self.render();
             }
-            if crate::cinnamon::activation_failed() {
-                self.view
-                    .message("Cinnamon не подтвердил смену раскладки. Проверьте источники ввода.");
-            }
             self.tray.update(&self.cfg, self.paused, &self.layout);
             let available = self.tray.available();
             if self.available != Some(available) {
@@ -208,6 +205,9 @@ impl Desktop {
             {
                 self.worker = None;
                 self.view.message(&result.unwrap_or_else(|e| e));
+            }
+            if let Some(message) = crate::cinnamon::activation_notice() {
+                self.view.message(message);
             }
             if self.schedule.due(
                 Instant::now(),
@@ -244,7 +244,7 @@ impl Desktop {
     }
     fn summary(&self) -> String {
         format!(
-            "{} · {} · авто {} · трей {} · окно {} · PID {}",
+            "{} · {} · авто {} · трей {} · окно {}{} · PID {}",
             if self.paused {
                 "Пауза"
             } else {
@@ -266,6 +266,7 @@ impl Desktop {
             } else {
                 "скрыто"
             },
+            crate::cinnamon::status_suffix(),
             std::process::id()
         )
     }

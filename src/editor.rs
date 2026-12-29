@@ -98,6 +98,13 @@ pub fn language() -> Option<&'static str> {
         .copied()
         .flatten()
 }
+pub(crate) fn diagnostic_x11() -> Option<(&'static str, bool)> {
+    let names = groups(xdisplay()?);
+    Some((
+        language()?,
+        names.contains(&Some("RU")) && names.contains(&Some("EN")),
+    ))
+}
 pub fn switch(lang: &str) -> bool {
     let Some(d) = xdisplay() else {
         return crate::cinnamon::switch(lang);
@@ -361,12 +368,6 @@ unsafe fn editable(a: &Iter, z: &Iter) -> bool {
     }
     true
 }
-unsafe fn replace(buf: P, a: &mut Iter, b: &mut Iter, out: &str) {
-    gtk_text_buffer_begin_user_action(buf);
-    gtk_text_buffer_delete(buf, a, b);
-    gtk_text_buffer_insert(buf, a, out.as_ptr().cast(), out.len() as i32);
-    gtk_text_buffer_end_user_action(buf);
-}
 fn online() -> Option<String> {
     ipc::send("enabled").ok().filter(|s| s.starts_with("on "))
 }
@@ -471,7 +472,7 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
                 .into();
         }
         "copy-convert" | "copy-translit" | "paste-plain" => {
-            return clipboard(view, ed, action, &epoch);
+            return clipboard(view, ed, action, &epoch, &cfg);
         }
         "accept-rule" | "reject-rule" => {
             let Some((word, n)) = (*ed).lesson.take() else {
@@ -517,7 +518,6 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
                 return 0;
             }
         }
-        let start = last.offset - last.new.chars().count() as i32;
         if !selected {
             a = z;
             for _ in last.new.chars() {
@@ -529,14 +529,14 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
         if !editable(&a, &z) || selected_text(buf, &a, &z).as_ref() != Some(&last.new) {
             return 0;
         }
-        replace(buf, &mut a, &mut z, &last.old);
-        position(
-            buf,
-            start,
-            start + last.old.chars().count() as i32,
-            selection,
-            last.tail,
-        );
+        let target = Target::new(view, ed, &epoch, &cfg);
+        let start = gtk_text_iter_get_offset(&a);
+        if target
+            .replace(start, &last.new, &last.old, selection, last.tail)
+            .is_err()
+        {
+            return 1;
+        }
         if allowed(view) {
             if let Some(lang) = last.lang {
                 switch(lang);
@@ -636,6 +636,8 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
     if !editable(&a, &z) {
         return 0;
     }
+    let start = gtk_text_iter_get_offset(&a);
+    let target = Target::new(view, ed, &epoch, &cfg);
     let before = language();
     if before.is_none() && (xdisplay().is_some() || crate::cinnamon::is_cinnamon()) && !manual {
         return 0;
@@ -668,18 +670,15 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
     if out == input
         || out.chars().count() > 1024
         || out.contains('\0')
-        || online().as_deref() != Some(&epoch)
         || !allowed(view)
         || gtk_text_view_get_buffer(view) != buf
-        || selected_text(buf, &a, &z).as_ref() != Some(&input)
-        || !editable(&a, &z)
     {
         return 0;
     }
-    let start = gtk_text_iter_get_offset(&a);
     let offset = start + out.chars().count() as i32;
-    replace(buf, &mut a, &mut z, &out);
-    position(buf, start, offset, selection, tail);
+    if let Err(reason) = target.replace(start, &input, &out, selection, tail) {
+        return (manual || matches!(reason, Interrupted::Redirected)).into();
+    }
     let changed = lang != next
         && (!selected || cfg.enabled("switch-selection"))
         && allowed(view)

@@ -1,4 +1,6 @@
 //! One abstract Unix socket per user and profile. No stale socket files after a crash.
+mod diagnostics;
+
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -171,12 +173,12 @@ fn open_display() -> bool {
 
 pub fn doctor() -> Result<String, String> {
     crate::config::Config::load()?;
-    let display = if !session() {
-        "нет графической сессии"
+    let (display, details) = if !session() {
+        ("нет графической сессии", None)
     } else if !open_display() {
-        "дисплей недоступен"
+        ("дисплей недоступен", None)
     } else {
-        "дисплей доступен"
+        ("дисплей доступен", Some(diagnostics::describe()))
     };
     let status = send("status").unwrap_or_else(|e| {
         if e.kind() == io::ErrorKind::ConnectionRefused {
@@ -185,7 +187,12 @@ pub fn doctor() -> Result<String, String> {
             "Нет ответа".into()
         }
     });
-    Ok(format!("Профиль исправен · {display}\n{status}"))
+    let mut report = format!("Профиль исправен · {display}\n{status}");
+    if let Some(details) = details {
+        report.push('\n');
+        report.push_str(&details);
+    }
+    Ok(report)
 }
 
 pub fn headless() -> Result<(), String> {
@@ -241,16 +248,18 @@ pub fn headless() -> Result<(), String> {
                     epoch += 1;
                 }
                 format!(
-                    "{} · {} · без окна и трея · PID {}",
+                    "{} · {} · без окна и трея{} · PID {}",
                     if paused {
                         "Пауза"
                     } else {
                         "Работает"
                     },
                     crate::editor::language().unwrap_or("—"),
+                    crate::cinnamon::status_suffix(),
                     std::process::id()
                 )
             }
+            _ if crate::cinnamon::activation_event(&cmd) => continue,
             _ if cmd.starts_with("event ") => continue,
             _ => {
                 let message = "Ошибка. Фоновый режим. Сначала выполните layout-switcher stop.";

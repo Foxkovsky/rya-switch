@@ -106,6 +106,12 @@ unsafe fn parse(value: Value) -> Option<Sources> {
     Some(result)
 }
 
+/// Consume the owned, non-null result of GetInputSources on the diagnostic path.
+pub(crate) unsafe fn diagnostic_sources(reply: P) -> Option<(&'static str, bool)> {
+    let s = parse(Value(reply))?;
+    Some((s.current?, s.ru.is_some() && s.en.is_some()))
+}
+
 struct Proxy(P);
 impl Drop for Proxy {
     fn drop(&mut self) {
@@ -121,6 +127,7 @@ thread_local! {
     static RETRY_SCHEDULED: Cell<bool> = const { Cell::new(false) };
     static PENDING: Cell<Option<&'static str>> = const { Cell::new(None) };
     static FAILED: Cell<bool> = const { Cell::new(false) };
+    static NOTICE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
 unsafe extern "C" fn retry(_: P) -> i32 {
@@ -140,9 +147,7 @@ unsafe extern "C" fn retry(_: P) -> i32 {
 
 unsafe fn transient_failure() {
     SOURCES.set(None);
-    if PENDING.take().is_some() {
-        FAILED.set(true);
-    }
+    finish_pending(None);
     let count = RETRIES.get();
     if count < 3 && !RETRY_SCHEDULED.replace(true) {
         RETRIES.set(count + 1);
@@ -163,9 +168,7 @@ unsafe extern "C" fn loaded(proxy: P, result: P, generation: P) {
     RETRIES.set(0);
     let sources = parse(value);
     SOURCES.set(sources);
-    if let Some(expected) = PENDING.take() {
-        FAILED.set(sources.and_then(|s| s.current) != Some(expected));
-    }
+    finish_pending(sources.and_then(|s| s.current));
 }
 unsafe fn refresh(proxy: P) {
     let id = EPOCH.get().wrapping_add(1);
@@ -250,9 +253,61 @@ pub fn init() {
         );
     }
 }
-pub fn activation_failed() -> bool {
-    FAILED.take()
+// An editor has its own proxy and GTK thread. Forward only the result of a
+// requested change, never the source, application identity or input text.
+fn finish_pending(actual: Option<&str>) {
+    let Some(expected) = PENDING.take() else {
+        return;
+    };
+    let failed = Some(expected) != actual;
+    if std::env::var("LAYOUT_SWITCHER_PID")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        == Some(std::process::id())
+    {
+        crate::ipc::event(if failed {
+            "source-failed"
+        } else {
+            "source-confirmed"
+        });
+    } else {
+        record_result(failed);
+    }
 }
+
+fn record_result(failed: bool) {
+    if FAILED.replace(failed) != failed {
+        NOTICE.set(Some(failed));
+    }
+}
+
+pub(crate) fn activation_event(cmd: &str) -> bool {
+    match cmd {
+        "event source-failed" => record_result(true),
+        "event source-confirmed" => record_result(false),
+        _ => return false,
+    }
+    true
+}
+
+pub(crate) fn status_suffix() -> &'static str {
+    if FAILED.get() {
+        " · Cinnamon не подтвердил смену раскладки"
+    } else {
+        ""
+    }
+}
+
+pub(crate) fn activation_notice() -> Option<&'static str> {
+    NOTICE.take().map(|failed| {
+        if failed {
+            "Cinnamon не подтвердил смену раскладки. Проверьте источники ввода."
+        } else {
+            "Cinnamon подтвердил смену раскладки."
+        }
+    })
+}
+
 pub fn language() -> Option<&'static str> {
     SOURCES.get()?.current
 }
@@ -284,7 +339,6 @@ pub fn switch(lang: &str) -> bool {
         };
         EPOCH.set(EPOCH.get().wrapping_add(1));
         PENDING.set(Some(target));
-        FAILED.set(false);
         unsafe {
             // g_dbus_proxy_call consumes the floating tuple. Report a change only
             // when a later GetInputSources confirms the new current source.
@@ -314,6 +368,20 @@ mod tests {
             parse(Value(v))
         }
     }
+    #[test]
+    fn reading_a_warning_does_not_clear_the_status() {
+        assert!(activation_event("event source-failed"));
+        assert!(activation_notice().is_some());
+        assert!(activation_notice().is_none());
+        assert!(!status_suffix().is_empty());
+        assert!(!activation_event("event auto"));
+        assert!(!status_suffix().is_empty());
+        assert!(activation_event("event source-confirmed"));
+        assert!(status_suffix().is_empty());
+        assert!(activation_notice().is_some());
+        assert!(activation_notice().is_none());
+    }
+
     #[test]
     fn uses_actual_indices_and_checks_the_active_source() {
         let input = "([('xkb','ru',4,'','','','','ru','','',0,false),('xkb','us',2,'','','','','us','','',0,true)],)";

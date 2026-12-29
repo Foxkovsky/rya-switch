@@ -13,6 +13,7 @@ unsafe extern "C" {
     fn gtk_window_iconify(w: P);
     fn gtk_window_get_application(w: P) -> P;
     fn gtk_text_buffer_get_insert(buf: P) -> P;
+    fn gtk_text_buffer_get_char_count(buf: P) -> i32;
     fn gtk_text_buffer_get_iter_at_mark(buf: P, i: *mut Iter, m: P);
     fn gtk_text_buffer_get_iter_at_offset(buf: P, i: *mut Iter, n: i32);
     fn gtk_text_buffer_select_range(buf: P, i: *const Iter, b: *const Iter);
@@ -131,24 +132,23 @@ pub(super) fn source(s: &str) -> &'static str {
     }
 }
 
-pub(super) unsafe fn clipboard(view: P, ed: *mut Editor, action: &str, epoch: &str) -> i32 {
-    // An explicit shortcut is the only route to CLIPBOARD. GTK can run a
-    // nested event loop waiting for its owner. Validate the target again.
-    let buf = gtk_text_view_get_buffer(view);
+unsafe fn bounds(buf: P) -> (i32, i32, i32) {
+    let (mut a, mut z) = (Iter::default(), Iter::default());
+    gtk_text_buffer_get_selection_bounds(buf, &mut a, &mut z);
+    (
+        cursor(buf),
+        gtk_text_iter_get_offset(&a),
+        gtk_text_iter_get_offset(&z),
+    )
+}
+
+// Keep the original buffer alive even when a nested GTK handler replaces it.
+// The synchronous signal handler is disconnected before its stack data expires.
+unsafe fn observe<T>(buf: P, operation: impl FnOnce() -> T) -> (T, bool) {
     unsafe extern "C" fn changed(_: P, flag: P) {
         (*flag.cast::<std::cell::Cell<bool>>()).set(true)
     }
     let dirty = std::cell::Cell::new(false);
-    let bounds = || {
-        let (mut a, mut z) = (Iter::default(), Iter::default());
-        gtk_text_buffer_get_selection_bounds(buf, &mut a, &mut z);
-        (
-            cursor(buf),
-            gtk_text_iter_get_offset(&a),
-            gtk_text_iter_get_offset(&z),
-        )
-    };
-    let initial = bounds();
     g_object_ref(buf);
     let handler = g_signal_connect_data(
         buf,
@@ -158,49 +158,181 @@ pub(super) unsafe fn clipboard(view: P, ed: *mut Editor, action: &str, epoch: &s
         std::ptr::null(),
         0,
     );
+    let result = operation();
+    g_signal_handler_disconnect(buf, handler);
+    g_object_unref(buf);
+    (result, dirty.get())
+}
+
+pub(super) enum Interrupted {
+    // Let GTK handle a normal delimiter if it still has its original destination.
+    Disabled,
+    // GTK's default handler must not overwrite a new selection or buffer either.
+    Redirected,
+}
+
+pub(super) struct Target<'a> {
+    view: P,
+    buf: P,
+    ed: *mut Editor,
+    epoch: &'a str,
+    cfg: &'a Config,
+    win: Option<P>,
+    marks: (i32, i32, i32),
+    exclusion: Option<&'static str>,
+}
+
+impl<'a> Target<'a> {
+    pub(super) unsafe fn new(view: P, ed: *mut Editor, epoch: &'a str, cfg: &'a Config) -> Self {
+        let buf = gtk_text_view_get_buffer(view);
+        Self {
+            view,
+            buf,
+            ed,
+            epoch,
+            cfg,
+            win: window(view),
+            marks: bounds(buf),
+            exclusion: excluded(view, cfg, "exceptions"),
+        }
+    }
+
+    unsafe fn same_destination(&self, marks: (i32, i32, i32)) -> bool {
+        self.win.is_some()
+            && window(self.view) == self.win
+            && gtk_widget_has_focus(self.view) != 0
+            && gtk_text_view_get_buffer(self.view) == self.buf
+            && gtk_text_view_get_editable(self.view) != 0
+            && bounds(self.buf) == marks
+    }
+
+    unsafe fn check(&self) -> Result<(), Interrupted> {
+        if !self.same_destination(self.marks) {
+            return Err(Interrupted::Redirected);
+        }
+        if !allowed(self.view)
+            || (*self.ed).epoch != self.epoch
+            || preferences().as_deref() != Some(self.cfg)
+            || excluded(self.view, self.cfg, "exceptions") != self.exclusion
+            || online().as_deref() != Some(self.epoch)
+        {
+            return Err(Interrupted::Disabled);
+        }
+        Ok(())
+    }
+
+    unsafe fn write(&self, commit: impl FnOnce(P) -> bool) -> Result<(), Interrupted> {
+        // begin-user-action emits signals synchronously. An editor can move
+        // focus, change the text or detach its last reference to the buffer.
+        // Balance the action on that same buffer even when validation fails.
+        let buf = g_object_ref(self.buf);
+        let (_, dirty) = observe(buf, || gtk_text_buffer_begin_user_action(buf));
+        let result = if dirty {
+            Err(Interrupted::Redirected)
+        } else {
+            self.check()
+                .and_then(|()| commit(buf).then_some(()).ok_or(Interrupted::Redirected))
+        };
+        // The editor can also redirect input when closing the action. Keep
+        // committed text, but consume the delimiter and skip undo and switching
+        // if it would now affect a different field, selection or cursor.
+        let marks = bounds(buf);
+        let (_, edited) = observe(buf, || gtk_text_buffer_end_user_action(buf));
+        let redirected = edited
+            || !self.same_destination(marks)
+            || (result.is_ok() && (!allowed(self.view) || (*self.ed).epoch != self.epoch));
+        g_object_unref(buf);
+        if redirected {
+            Err(Interrupted::Redirected)
+        } else {
+            result
+        }
+    }
+
+    pub(super) unsafe fn replace(
+        &self,
+        start: i32,
+        old: &str,
+        new: &str,
+        selection: Option<bool>,
+        tail: i32,
+    ) -> Result<(), Interrupted> {
+        self.write(|buf| {
+            // Iterators obtained before the signal may be invalid, even if
+            // another handler put the cursor back in exactly the same place.
+            let (mut a, mut z) = (Iter::default(), Iter::default());
+            gtk_text_buffer_get_iter_at_offset(buf, &mut a, start);
+            gtk_text_buffer_get_iter_at_offset(buf, &mut z, start + old.chars().count() as i32);
+            if !editable(&a, &z) || selected_text(buf, &a, &z).as_deref() != Some(old) {
+                return false;
+            }
+            // A delete-range handler can veto GTK's default deletion.
+            let remaining = gtk_text_buffer_get_char_count(buf) - old.chars().count() as i32;
+            gtk_text_buffer_delete(buf, &mut a, &mut z);
+            if gtk_text_buffer_get_char_count(buf) != remaining {
+                return false;
+            }
+            gtk_text_buffer_get_iter_at_offset(buf, &mut a, start);
+            gtk_text_buffer_insert(buf, &mut a, new.as_ptr().cast(), new.len() as i32);
+            let inserted = new.chars().count() as i32;
+            if gtk_text_buffer_get_char_count(buf) != remaining + inserted {
+                return false;
+            }
+            position(buf, start, start + inserted, selection, tail);
+            true
+        })
+    }
+}
+
+pub(super) unsafe fn clipboard(
+    view: P,
+    ed: *mut Editor,
+    action: &str,
+    epoch: &str,
+    cfg: &Config,
+) -> i32 {
+    // An explicit shortcut is the only route to CLIPBOARD. GTK can run a
+    // nested event loop waiting for its owner. Validate the target again.
+    let target = Target::new(view, ed, epoch, cfg);
     let board = gtk_clipboard_get_for_display(
         gdk_display_get_default(),
         gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()),
     );
-    let raw = gtk_clipboard_wait_for_text(board);
-    g_signal_handler_disconnect(buf, handler);
-    g_object_unref(buf);
+    let (raw, dirty) = observe(target.buf, || gtk_clipboard_wait_for_text(board));
     if raw.is_null() {
         return 1;
     }
     let value = text(raw);
     g_free(raw.cast());
-    let Some(cfg) = preferences() else { return 1 };
-    if dirty.get()
-        || (*ed).epoch != epoch
-        || value.is_empty()
-        || value.len() > 1_048_576
-        || !allowed(view)
-        || buf != gtk_text_view_get_buffer(view)
-        || bounds() != initial
-        || online().as_deref() != Some(epoch)
-        || excluded(view, &cfg, "exceptions") == Some("all")
-    {
+    if dirty || value.is_empty() || value.len() > 1_048_576 || target.check().is_err() {
         return 1;
     }
     if action == "paste-plain" {
-        let (mut a, mut z) = (Iter::default(), Iter::default());
-        let selected = gtk_text_buffer_get_selection_bounds(buf, &mut a, &mut z) != 0;
-        if gtk_text_view_get_editable(view) == 0
-            || !editable(&a, &z)
-            || selected && selected_text(buf, &a, &z).is_none()
-        {
-            return 1;
-        }
-        gtk_text_buffer_begin_user_action(buf);
-        gtk_text_buffer_delete_selection(buf, 1, 1);
-        gtk_text_buffer_insert_at_cursor(buf, value.as_ptr().cast(), value.len() as i32);
-        gtk_text_buffer_end_user_action(buf);
+        let _ = target.write(|buf| {
+            let (mut a, mut z) = (Iter::default(), Iter::default());
+            let selected = gtk_text_buffer_get_selection_bounds(buf, &mut a, &mut z) != 0;
+            if !editable(&a, &z) || selected && selected_text(buf, &a, &z).is_none() {
+                return false;
+            }
+            if selected {
+                let start = gtk_text_iter_get_offset(&a);
+                let remaining =
+                    gtk_text_buffer_get_char_count(buf) - (gtk_text_iter_get_offset(&z) - start);
+                if gtk_text_buffer_delete_selection(buf, 1, 1) == 0
+                    || gtk_text_buffer_get_char_count(buf) != remaining
+                    || !target.same_destination((start, start, start))
+                {
+                    return false;
+                }
+            }
+            gtk_text_buffer_insert_at_cursor(buf, value.as_ptr().cast(), value.len() as i32);
+            true
+        });
     } else {
         let out = if action == "copy-convert" {
-            actions::preview(&cfg, &value, source(&value), true).0
+            actions::preview(cfg, &value, source(&value), true).0
         } else {
-            transform::translit(&cfg, &value, source(&value))
+            transform::translit(cfg, &value, source(&value))
         };
         if out != value {
             gtk_clipboard_set_text(board, out.as_ptr().cast(), out.len() as i32);
