@@ -51,9 +51,12 @@ def fixture():
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
-    from gi.repository import Gdk, Gtk
+    from gi.repository import Gdk, Gio, Gtk
     require(os.environ.get("LAYOUT_SWITCHER_PID") == str(os.getpid()), "Модуль редактора")
-    window = Gtk.Window(title="Sample editor")
+    app_id = "org.example.LayoutSwitcherContext"
+    app = Gtk.Application(application_id=app_id, flags=Gio.ApplicationFlags.NON_UNIQUE)
+    require(app.register(None), "Регистрация тестового приложения")
+    window = Gtk.Window(title="Sample editor", application=app)
     view = Gtk.TextView()
     window.add(view)
     window.set_default_size(420, 280)
@@ -177,6 +180,20 @@ def fixture():
     window.set_title("Sample editor")
     cli("remove", "exceptions", "title:Sample")
     boundary("ghbdtn", "привет ")
+    executable = Path("/proc/self/exe").resolve(strict=True)
+    for selector in (str(executable), f"dir:{executable.parent}", "id:" + app_id):
+        # A partial filename, directory component or application ID is not a match.
+        cli("put", "exceptions", selector[:-1], "all")
+        boundary("ghbdtn", "привет ")
+        cli("remove", "exceptions", selector[:-1])
+        for mode in ("all", "auto"):
+            cli("put", "exceptions", selector, mode)
+            boundary("ghbdtn", "ghbdtn ")
+            key("m")
+            check("ghbdtn " if mode == "all" else "привет ", f"{selector} / {mode}")
+        cli("remove", "exceptions", selector)
+        boundary("ghbdtn", "привет ")
+    print("GTK — исключения по пути, каталогу и ID, неполное совпадение, all, auto, удаление", flush=True)
     cli("set", "learning", "true")
     cli("diary", "enable")
     cli("history", "enable")
@@ -218,6 +235,17 @@ def fixture():
     window.present()
     view.grab_focus()
     settle(focused)
+    # Register after the module's focus hook, before GTK's own default shortcuts.
+    received = []
+
+    def app_shortcut(_widget, event):
+        name = Gdk.keyval_name(event.keyval)
+        if name in ("b", "n") and event.state == Gdk.ModifierType.CONTROL_MASK:
+            received.append(name)
+            return True
+        return False
+
+    view.connect("key-press-event", app_shortcut)
     key("b")
     settle(window.is_maximized)
     require(not other.is_maximized(), "Чужое окно развёрнуто")
@@ -236,6 +264,7 @@ def fixture():
     view.grab_focus()
     settle(focused)
     check("ёж🙂", "сворачивание", (1, 2))
+    require(not received and board.wait_for_text() == "ruk", "Сочетания или буфер до stop")
     print("GTK — активное окно, разворот и сворачивание", flush=True)
     board.clear()
     key("j")
@@ -256,9 +285,29 @@ def fixture():
     key("p")
     check("abc ruk", "вставка")
     check_learning(boundary, key, check)
+    print("GTK — буфер, обучение с отказом и согласием", flush=True)
+
+    fill("ёж🙂", (1, 2))
+    board.set_text("ruk", -1)
+    require(cli("stop") == "Остановлен\n" and cli("status") == "Остановлен\n", "Остановка службы")
+    bindings = json.loads(cli("list", "hotkeys"))
+    require(bindings["maximize"] == "<Control>b" and bindings["minimize"] == "<Control>n",
+            "После stop изменились настройки")
+    flags = Gdk.WindowState.ICONIFIED | Gdk.WindowState.MAXIMIZED
+    require(focused() and not window.get_window().get_state() & flags, "Окно после stop")
+    for name in "bn":
+        key(name)
+        ready = time.monotonic() + .3
+        settle(lambda: time.monotonic() >= ready)
+        require(received == [name], "Приложение не получило Ctrl+" + name)
+        received.clear()
+        require(focused() and window.get_mapped() and not window.get_window().get_state() & flags,
+                "Состояние окна изменилось после stop")
+        check("ёж🙂", "после stop / Ctrl+" + name, (1, 2))
+        require(board.wait_for_text() == "ruk", "Буфер после stop")
+    print("GTK — после stop Ctrl+B и Ctrl+N дошли до приложения, окно и данные сохранены", flush=True)
     window.destroy()
     other.destroy()
-    print("GTK — буфер, обучение с отказом и согласием", flush=True)
 
 
 def check_sources(key, fill, check, settle):
