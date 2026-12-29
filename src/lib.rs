@@ -41,6 +41,12 @@ const HELP: &str = r#"Layout Switcher · RU ↔ EN
   layout-switcher sound СОБЫТИЕ                Прослушать назначенный сигнал
   layout-switcher --help | --version
 
+Действия hotkeys
+  convert, undo, case, translit, words, switch, expand, pause, search,
+  accept-rule, reject-rule, copy-convert, copy-translit, paste-plain,
+  maximize, minimize
+Пример    layout-switcher put hotkeys convert '<Control>j'
+
 Логические значения — true и false. Изменения применяются сразу.
 Пример    layout-switcher put exceptions xed all
 Коды      0 успех, 1 ошибка операции, 2 ошибка команды, 3 нет доступной сессии."#;

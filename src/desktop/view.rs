@@ -168,7 +168,7 @@ impl View {
         );
         hint(
             pages["settings"],
-            "Выберите раскладки, установленные в системе. Обучение станет доступно после подключения распознавания.",
+            "Выберите установленные раскладки. Для обучения назначьте клавиши accept-rule и reject-rule.",
         );
         hint(
             pages["profile"],
@@ -351,11 +351,14 @@ impl View {
         quiet(|| {
             let list = selected(self.list);
             let usage = match list.as_str() {
-                "rules" => "Слово и действие. keep сохраняет слово, switch меняет раскладку.",
+                "rules" => {
+                    "Слово, prefix:начало или contains:часть. Действия — keep, switch и off."
+                }
                 "expansions" => "Введите сокращение и фразу для подстановки.",
                 "hotkeys" => {
-                    "Задайте search, pause, convert или undo. Пример сочетания — <Control>j."
+                    "Например, convert, undo, case, words или translit. Пример сочетания — <Control>j. Все действия перечислены в справке CLI."
                 }
+                "translit" => "Строчная русская буква и латинское сочетание. Например, щ и sch.",
                 "search-exceptions" => {
                     "Имя программы без пути и значение all. Поиск будет недоступен."
                 }

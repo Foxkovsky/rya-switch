@@ -320,3 +320,31 @@ mod tests {
         assert_eq!(preview(&cfg, text, "RU", false).0, text);
     }
 }
+
+#[cfg(test)]
+mod short_input {
+    use super::*;
+    #[test]
+    fn short_ambiguous_shape_stays_manual() {
+        let cfg = Config::default();
+        for (text, layout) in [("сфе ", "RU"), ("рук ", "RU"), ("her ", "EN")] {
+            assert_eq!(
+                preview(&cfg, text, layout, false),
+                (text.to_string(), layout.into())
+            );
+        }
+        assert_eq!(
+            preview(&cfg, "сфе", "RU", true),
+            ("cat".into(), "EN".into())
+        );
+        let mut cfg = cfg;
+        cfg.lists
+            .entry("rules".into())
+            .or_default()
+            .insert("сфе".into(), "switch".into());
+        assert_eq!(
+            preview(&cfg, "сфе ", "RU", false),
+            ("cat ".into(), "EN".into())
+        );
+    }
+}

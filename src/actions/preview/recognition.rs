@@ -97,11 +97,21 @@ fn plausible_short_english(input: &str) -> bool {
         && input.as_bytes().windows(3).all(|s| s.iter().any(vowel))
 }
 
+// Short Cyrillic forms may be legitimate names, inflections or abbreviations
+// even when absent from the source dictionary. Abstain on vowel-bearing
+// forms up to four letters. This deliberately sacrifices some recall.
+fn plausible_short_russian(input: &str, length: usize) -> bool {
+    length <= 4
+        && input.chars().all(|c| letter(c, false))
+        && input.chars().any(|c| "аеёиоуыэюяАЕЁИОУЫЭЮЯ".contains(c))
+}
+
 fn eligible(input: &str, english: bool) -> bool {
     let length = input.chars().count();
     if !(3..=48).contains(&length)
         || input.starts_with(['"', '\'']) && input.ends_with(['"', '\''])
         || english && plausible_short_english(input)
+        || !english && plausible_short_russian(input, length)
     {
         return false;
     }
@@ -136,4 +146,18 @@ pub(super) fn accepts(input: &str, mapped: &str, source: &str) -> bool {
         let original = input.trim_end_matches(['.', ',', ':', ';']);
         !from.accepts(original) && !from.accepts(&original.to_uppercase()) && to.accepts(mapped)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn short_russian_word_shapes_do_not_need_a_dictionary_hit() {
+        for word in ["сфе", "Чай", "Брют", "Ёжик", "фью"] {
+            assert!(!eligible(word, false));
+        }
+        for word in ["вщп", "руддщ"] {
+            assert!(eligible(word, false));
+        }
+    }
 }

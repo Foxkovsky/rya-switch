@@ -10,7 +10,7 @@ import tempfile
 
 
 SCORER = Path(__file__).resolve().parents[1] / "tests" / "quality" / "score.py"
-RULES = "hunspell-pair-1"
+RULES = "hunspell-pair-2"
 
 
 def run(binary, profile):
