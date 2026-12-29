@@ -22,26 +22,34 @@ dpkg-query -W libc6 libgcc-s1 libgtk-3-0t64 libglib2.0-0t64 \
 
 ## Установка на одного пользователя
 
-Сохраните одну пару файлов в отдельном каталоге. В терминале перейдите в него. Сверьте SHA-256 с контрольной суммой из отчёта о сборке. Соседний файл суммы позволяет заметить повреждение при копировании. Запускайте только сборки из доверенного источника.
+Сохраните одну пару файлов в отдельном каталоге. В терминале перейдите в него. Сверьте SHA-256 в файле `.sha256` с суммой из отчёта о сборке, полученного из доверенного источника. Файл рядом с архивом сам по себе подтверждает только целостность при копировании. Запустите этот блок в Bash. При любой ошибке остановитесь и проверьте сообщение.
 
 ```bash
 (
   set -eu
   set -- layout-switcher-*-linux-x86_64.tar.gz
   test "$#" -eq 1 && test -f "$1" || exit 1
-  sha256sum --check "$1.sha256"
+  read -r hash file < "$1.sha256"
+  test "$file" = "$1"
+  printf '%s  %s\n' "$hash" "$1" | sha256sum --check --strict -
   dir=$(mktemp -d ./unpack-XXXXXXXX)
   tar -xzf "$1" -C "$dir"
   cd "$dir/${1%.tar.gz}"
   cat build.json
   python3 -B install.py install
+  "$HOME/.local/bin/layout-switcher" --version
+  "$HOME/.local/bin/layout-switcher" status
+  printf 'Распакованный каталог — %s\n' "$PWD"
 )
-export PATH="$HOME/.local/bin:$PATH"
-layout-switcher --version
-layout-switcher status
 ```
 
-На чистом профиле последнее сообщение — «Остановлен». Команда `export` действует в текущем терминале. Если в новом терминале программа не находится, используйте полный путь `"$HOME/.local/bin/layout-switcher"`. Пункт меню содержит абсолютный путь и не зависит от `PATH`.
+На чистом профиле команда `status` сообщает «Остановлен». Сохраните путь к распакованному каталогу. После успешной установки добавьте программу в путь поиска текущего терминала.
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Если в новом терминале программа не находится, используйте полный путь `"$HOME/.local/bin/layout-switcher"`. Пункт меню содержит абсолютный путь и не зависит от `PATH`.
 
 | Что установлено | Где искать |
 | --- | --- |
@@ -60,12 +68,12 @@ layout-switcher status
 Для отдельного редактора GTK 3 добавьте в настройках рабочего стола раскладки EN и RU. Пример назначает исправление и отмену в процессе Xed, запущенном через `run`.
 
 ```bash
-layout-switcher put hotkeys convert '<Control>j'
-layout-switcher put hotkeys undo '<Control>k'
+layout-switcher put hotkeys convert '<Control><Alt><Shift>j'
+layout-switcher put hotkeys undo '<Control><Alt><Shift>k'
 layout-switcher run -- xed --standalone
 ```
 
-В новом документе наберите `ghbdtn` и до пробела нажмите Ctrl+J. Сразу нажмите Ctrl+K, чтобы вернуть исходное слово. В другом терминале можно проверить паузу и исключение для Xed.
+В новом документе наберите `ghbdtn` и до пробела нажмите Ctrl+Alt+Shift+J. Сразу нажмите Ctrl+Alt+Shift+K, чтобы вернуть исходное слово. В другом терминале можно проверить паузу и исключение для Xed.
 
 ```bash
 layout-switcher pause
@@ -87,11 +95,13 @@ layout-switcher remove exceptions xed
 python3 -B "$HOME/.local/lib/layout-switcher/install.py" uninstall
 ```
 
-**Удаление вместе с данными необратимо.** Для него выберите `purge` вместо `uninstall`. После обычного удаления эту команду ещё можно выполнить из распакованного архива.
+**Удаление вместе с данными необратимо.** Если программа ещё установлена, выполните вместо обычного удаления следующую команду.
 
 ```bash
-python3 -B install.py purge
+python3 -B "$HOME/.local/lib/layout-switcher/install.py" purge
 ```
+
+После обычного удаления установщика в `~/.local/lib` уже нет. Если хотите удалить оставшиеся данные, перейдите в распакованный каталог по пути из последней строки установки. Убедитесь, что рядом с `install.py` находится нужный `build.json`, и выполните `python3 -B ./install.py purge`.
 
 Удаляются `config.json`, `config.lock`, файлы `diary.bin`, `history.bin` и их ключи `.key` внутри `records/`. Посторонние файлы и отдельно созданные экспорты сохраняются. Пустые каталоги профиля удаляются. Для очистки только записей без удаления программы используйте `layout-switcher diary clear` и `layout-switcher history clear`. Отключение записи выполняют отдельные команды `diary disable` и `history disable`.
 
