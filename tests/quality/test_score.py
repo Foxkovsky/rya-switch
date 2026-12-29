@@ -1,10 +1,13 @@
 """Contract tests with artificial observations. Never replay the acceptance set."""
 
+from contextlib import redirect_stdout
+import hashlib
 import io
 import json
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 import score
 
@@ -29,6 +32,78 @@ def result(case, text=None, layout=None, action=False):
         "layout": layout or case.layout,
         "intervened": action,
     }
+
+
+class Datasets(unittest.TestCase):
+    """Use artificial rows for 2.0. No access to its acceptance examples."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dev = score.load("dev")
+        cls.original = score.load("holdout")
+        cls.synthetic = [
+            row._replace(id="sample-" + row.id, typed="sample-" + row.typed,
+                         expected="sample-" + row.expected)
+            for row in cls.original
+        ]
+
+    def test_versions_and_profiles(self):
+        self.assertEqual(score.VERSIONS, {"dev": "1.0", "holdout": "1.0", "holdout-2": "2.0"})
+        self.assertEqual(score.VERSIONS.keys(), score.DIGESTS.keys())
+        self.assertEqual(len(self.dev), 192)
+        self.assertEqual(len(self.original), 768)
+        score.validate("holdout-2", self.synthetic)
+        # A category count can drift even if totals and number of errors match.
+        bad = self.synthetic.copy()
+        index = next(i for i, row in enumerate(bad) if row.category == "short")
+        bad[index] = bad[index]._replace(category="word")
+        for rows in (self.dev, self.synthetic[:-1], bad):
+            with self.assertRaisesRegex(ValueError, "распределение"):
+                score.validate("holdout-2", rows)
+
+    def test_separation_checks_id_input_target_and_cross_role_reuse(self):
+        def verify(rows):
+            fixtures = {"dev": self.dev, "holdout": self.original, "holdout-2": rows}
+            with patch.object(score, "load", side_effect=fixtures.__getitem__):
+                with redirect_stdout(io.StringIO()):
+                    score.check()
+
+        verify(self.synthetic)
+        for previous in (self.dev, self.original):
+            old = next(row for row in previous if row.error)
+            for field, value in (("id", old.id), ("typed", old.typed),
+                                 ("expected", old.expected), ("typed", old.expected)):
+                rows = self.synthetic.copy()
+                rows[0] = rows[0]._replace(**{field: value.upper()})
+                with self.assertRaisesRegex(ValueError, "пересекается"):
+                    verify(rows)
+
+    def test_version_two_scoring_and_digest(self):
+        raw = ("\n".join("\t".join(row) for row in [score.Case._fields, *self.synthetic]) + "\n").encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        answers = "\n".join(json.dumps(result(c, c.target, c.next_layout, c.error))
+                            for c in self.synthetic)
+        output = io.StringIO()
+        with patch.dict(score.DIGESTS, {"holdout-2": digest}):
+            with patch.object(score.Path, "read_bytes", return_value=raw + b"\n"):
+                with self.assertRaisesRegex(ValueError, r"версии 2\.0"):
+                    score.load("holdout-2")
+            with patch.object(score.Path, "read_bytes", return_value=raw), \
+                    patch.object(sys, "argv", ["score.py", "score", "holdout-2"]), \
+                    patch.object(sys, "stdin", io.StringIO(answers)), redirect_stdout(output):
+                self.assertEqual(score.main(), 0)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["version"], "2.0")
+        self.assertEqual(report["split"], "holdout-2")
+        self.assertEqual(report["sha256"], digest)
+        for direction in ("EN→RU", "RU→EN"):
+            part = report[direction]
+            self.assertEqual(part["false_rate"]["fraction"], "0/256")
+            self.assertEqual(part["precision"]["fraction"], "128/128")
+            self.assertEqual(part["recall"]["fraction"], "128/128")
+            self.assertEqual(part["false_rate"]["threshold"], "≤0%")
+            self.assertEqual(part["precision"]["threshold"], "≥99%")
+            self.assertEqual(part["recall"]["threshold"], "≥75%")
 
 
 class Evaluation(unittest.TestCase):
@@ -141,6 +216,7 @@ class Evaluation(unittest.TestCase):
                 self.assertEqual(run.returncode, status, run.stderr)
                 if status < 2:
                     report = json.loads(run.stdout)
+                    self.assertEqual(report["version"], "1.0")
                     self.assertEqual(report["passed"], status == 0)
                     self.assertEqual(len(report["RU→EN"]["categories"]), 11)
                 else:

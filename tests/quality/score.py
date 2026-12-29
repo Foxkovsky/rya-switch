@@ -10,24 +10,27 @@ from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
-VERSION = "1.0"
+VERSIONS = {"dev": "1.0", "holdout": "1.0", "holdout-2": "2.0"}
 DIGESTS = {
     "dev": "0214db34ca08f6b03a63aa896509720d4839e2333d59057434befe9168f9d1b6",
     "holdout": "f34338127c94ecc7bc1d0e19585a2b69f06ce21c94057afad6cbbd7d1d7aef19",
+    "holdout-2": "4a985b1ae1ad7b5bc69bde1e9a493e83302544b41a27a335397b11e447e4cdcf",
 }
 DIRECTIONS = {"EN": "RU", "RU": "EN"}
+# Correct / incorrect inputs per direction in docs/quality.md. Both acceptance
+# sets have four times the development counts, with exactly the same gates.
 CATEGORIES = {
-    "word",
-    "short",
-    "ambiguous",
-    "name",
-    "mixed",
-    "code",
-    "command",
-    "email",
-    "url",
-    "number",
-    "punctuation",
+    "word": (24, 24),
+    "short": (4, 2),
+    "ambiguous": (1, 0),
+    "name": (6, 3),
+    "mixed": (4, 3),
+    "code": (4, 0),
+    "command": (4, 0),
+    "email": (4, 0),
+    "url": (4, 0),
+    "number": (4, 0),
+    "punctuation": (5, 0),
 }
 
 
@@ -64,44 +67,60 @@ class Case(NamedTuple):
 def load(split):
     raw = Path(__file__).with_name(split + ".tsv").read_bytes()
     if hashlib.sha256(raw).hexdigest() != DIGESTS[split]:
-        raise ValueError(f"{split}.tsv не соответствует версии {VERSION}")
+        raise ValueError(f"{split}.tsv не соответствует версии {VERSIONS[split]}")
     reader = csv.reader(
         io.StringIO(raw.decode("utf-8")), delimiter="\t", quoting=csv.QUOTE_NONE
     )
-    if tuple(next(reader)) != Case._fields:
+    if tuple(next(reader, ())) != Case._fields:
         raise ValueError("Неверный заголовок TSV")
-    rows = [Case(*row) for row in reader]
+    try:
+        rows = [Case(*row) for row in reader]
+    except TypeError as exc:
+        raise ValueError("Неверное количество столбцов TSV") from exc
+    validate(split, rows)
+    return rows
+
+
+def validate(split, rows):
     for row in rows:
         if (
-            row.layout not in DIRECTIONS
+            not row.id
+            or row.layout not in DIRECTIONS
             or row.next_layout not in DIRECTIONS
             or row.error != (row.typed != row.expected)
             or not row.typed
             or not row.expected
         ):
             raise ValueError(f"Противоречивая разметка {row.id}")
+    scale = 1 if split == "dev" else 4
+    expected = {
+        (category, wrong): count * scale
+        for category, counts in CATEGORIES.items()
+        for wrong, count in zip((False, True), counts)
+        if count
+    }
     for source in DIRECTIONS:
-        part = [r for r in rows if r.layout == source]
-        errors = 32 if split == "dev" else 128
-        if (
-            len(part) != 3 * errors
-            or sum(r.error for r in part) != errors
-            or {r.category for r in part} != CATEGORIES
-        ):
-            raise ValueError(f"Неполная выборка {split} для {source}")
-    return rows
+        actual = Counter((r.category, r.error) for r in rows if r.layout == source)
+        if actual != expected:
+            raise ValueError(f"Неверное распределение примеров {split} для {source}")
+    for field in ("id", "typed", "expected"):
+        if len({getattr(r, field).casefold() for r in rows}) != len(rows):
+            raise ValueError(f"Повторы в поле {field} набора {split}")
 
 
 def check():
-    rows = []
-    for split in DIGESTS:
-        part = load(split)
-        rows.extend(part)
-        print(f"{split} {VERSION}: {len(part)} — SHA-256 {DIGESTS[split]}")
-    for field in ("id", "typed", "expected"):
-        if len({getattr(r, field).casefold() for r in rows}) != len(rows):
-            raise ValueError(f"Повторы в поле {field}")
-    print("Оба набора проверены. Пересечений по ID, вводу и целевым токенам нет.")
+    seen_ids, seen_tokens = set(), set()
+    for split, digest in DIGESTS.items():
+        rows = load(split)
+        ids = {r.id.casefold() for r in rows}
+        # A previous target must not reappear as an input in a later split.
+        tokens = {word.casefold() for r in rows for word in (r.typed, r.expected)}
+        if seen_ids & ids or seen_tokens & tokens:
+            raise ValueError(f"Набор {split} пересекается с предыдущими по ID или словам")
+        seen_ids.update(ids)
+        seen_tokens.update(tokens)
+        print(f"{split} {VERSIONS[split]}: {len(rows)} — SHA-256 {digest}")
+    print("Все наборы проверены. Пересечений по ID, вводу и целевым токенам нет.")
 
 
 def read_answers(stream, cases):
@@ -218,7 +237,7 @@ def main():
         print(
             json.dumps(
                 {
-                    "version": VERSION,
+                    "version": VERSIONS[args.split],
                     "split": args.split,
                     "sha256": DIGESTS[args.split],
                     **report,
