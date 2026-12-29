@@ -1,6 +1,6 @@
 """Проверить доверенный .tar.gz и соседнюю .sha256 в одноразовом профиле.
 
-С --gui используется отдельный скрытый рабочий стол agent-workspace-linux.
+С --gui или --cinnamon используется отдельный скрытый рабочий стол agent-workspace-linux.
 Клавиатура и мышь не используются.
 """
 import argparse
@@ -89,9 +89,16 @@ def exercise(env, current, previous, gui):
             if "окно открыто" in status:
                 pid = re.search(r"\bPID (\d+)", status)[1]
                 check(Path(f"/proc/{pid}/exe").samefile(lib / NAME), "Запущена другая копия")
-                windows = run("xdotool", "search", "--onlyvisible", "--all", "--pid", pid,
-                              "--name", "^Layout Switcher$")
-                check(len(windows.splitlines()) == 1, "Нужно ровно одно окно")
+                if env["GDK_BACKEND"] == "wayland":
+                    vars_ = Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+                    check(b"GDK_BACKEND=wayland" in vars_ and b"WAYLAND_DISPLAY=wayland-0" in vars_
+                          and not any(item.startswith(b"DISPLAY=") for item in vars_),
+                          "Не подтверждено подключение без X11")
+                else:
+                    windows = run("xdotool", "search", "--onlyvisible", "--all", "--pid", pid,
+                                  "--name", "^Layout Switcher$")
+                    check(len(windows.splitlines()) == 1, "Нужно ровно одно окно")
+                check(f"PID {pid}" in run(cli, "show"), "Повторный вызов открыл другой экземпляр")
                 print("Меню XDG —", status)
                 return
         raise ValueError("Пункт меню не открыл окно")
@@ -151,25 +158,23 @@ def exercise(env, current, previous, gui):
     print("Удаление, очистка и повторная чистая установка — успешно")
 
 
-def isolated(root, bundle, previous):
+def isolated(root, bundle, previous, cinnamon):
     # The existing Xed harness already handles the AWL lifecycle and teardown.
     harness = runpy.run_path(str(Path(__file__).with_name("check-editor.py")))
     root.mkdir(mode=0o700)
-    harness["isolated"](root, bundle, False, script=__file__, extra=("--previous", str(previous)))
+    harness["isolated"](root, bundle, cinnamon, script=__file__, extra=("--previous", str(previous)))
 
 
-def desktop(workspace, bundle, previous):
-    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
-    check(os.environ.get("AGENT_WORKSPACE_ID") == workspace
-          and re.fullmatch(r"layout-editor-[a-f0-9]{16}", workspace)
-          and runtime.name == workspace and runtime.parent.name == "agent-workspace-linux"
-          and (runtime / "control.sock").is_socket()
-          and os.environ.get("XAUTHORITY") == str(runtime / "Xauthority")
-          and all(Path(os.environ[k]).resolve().parent == Path.cwd() for k in
-                  ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "TMPDIR"))
-          and re.fullmatch(r":\d+", os.environ.get("DISPLAY", "")),
-          "Не подтверждён изолированный профиль")
+def desktop(workspace, bundle, previous, cinnamon):
     tools = runpy.run_path(str(Path(__file__).with_name("check-editor.py")))
+    runtime = tools["ensure_desktop"](workspace)
+    if cinnamon:
+        with tools["cinnamon_desktop"](runtime):
+            env = dict(os.environ, GDK_BACKEND="wayland", WAYLAND_DISPLAY="wayland-0",
+                       XDG_SESSION_TYPE="wayland", NO_AT_BRIDGE="1", PATH="/usr/bin:/bin",
+                       XDG_CONFIG_DIRS=str(Path.cwd()), XDG_DATA_DIRS="/usr/share")
+            del env["DISPLAY"]
+            return exercise(env, bundle, previous, True)
     with tools["private_bus"](runtime, "session"), tools["private_bus"](runtime, "system"):
         env = dict(os.environ, GDK_BACKEND="x11", NO_AT_BRIDGE="1", PATH="/usr/bin:/bin",
                    XDG_CONFIG_DIRS=str(Path.cwd()), XDG_DATA_DIRS="/usr/share")
@@ -180,11 +185,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--previous", type=Path, help="Старая версия для обновления")
-    parser.add_argument("--gui", action="store_true", help="Дополнительно проверить меню на X11")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--cinnamon", action="store_true", help="Проверить меню на Cinnamon Wayland")
+    group.add_argument("--gui", action="store_true", help="Дополнительно проверить меню на X11")
     parser.add_argument("--workspace", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.workspace:
-        return desktop(args.workspace, args.archive, args.previous)
+        return desktop(args.workspace, args.archive, args.previous, args.cinnamon)
     with tempfile.TemporaryDirectory(prefix="layout-check-") as tmp:
         root = Path(tmp).resolve()
         env = dict(PATH="/usr/bin:/bin", LANG="C.UTF-8")
@@ -196,8 +203,8 @@ def main():
         bundle = unpack(args.archive.resolve(), root / "new")
         previous = unpack(args.previous.resolve(), root / "old") if args.previous else bundle
         exercise(env, bundle, previous, False)
-        if args.gui:
-            isolated(root / "desktop", bundle, previous)
+        if args.gui or args.cinnamon:
+            isolated(root / "desktop", bundle, previous, args.cinnamon)
 
 
 if __name__ == "__main__":
