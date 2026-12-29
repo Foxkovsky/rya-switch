@@ -99,6 +99,7 @@ def fixture():
         settle()
 
     settle(focused)
+    check_sources(key, fill, check, settle)
     board.set_text("ruk", -1)
     fill("ёж🙂ghbdtn\nvbh🙂я", (3, 13))
     key("m")
@@ -258,6 +259,61 @@ def fixture():
     window.destroy()
     other.destroy()
     print("GTK — буфер, обучение с отказом и согласием", flush=True)
+
+
+def check_sources(key, fill, check, settle):
+    cli("put", "hotkeys", "switch", "<Control>q")
+    if os.environ["GDK_BACKEND"] == "x11":
+        import ctypes as c
+        x = c.CDLL("libX11.so.6")
+        x.XOpenDisplay.restype = c.c_void_p
+        x.XkbGetState.argtypes = [c.c_void_p, c.c_uint, c.c_void_p]
+        x.XkbLockGroup.argtypes = [c.c_void_p, c.c_uint, c.c_uint]
+        x.XSync.argtypes = [c.c_void_p, c.c_int]
+        x.XCloseDisplay.argtypes = [c.c_void_p]
+        d = x.XOpenDisplay(None)
+        require(d, "Нет X11")
+
+        def source():
+            state = c.create_string_buffer(64)
+            require(x.XkbGetState(d, 256, state) == 0, "XKB")
+            return ["us", "ru", "de"][state.raw[0]]
+
+        for group in [2, 0]:
+            require(x.XkbLockGroup(d, 256, group), "Смена группы")
+            x.XSync(d, False)
+            if group == 2:
+                key("q")
+                require(source() == "de", "Третий язык")
+    else:
+        source = desk.cinnamon_source
+        # Allow the editor to finish its asynchronous GetInputSources call.
+        ready = time.monotonic() + 0.6
+        settle(lambda: time.monotonic() > ready)
+    settle(lambda: source() == "us")
+    for lang in ["ru", "us"]:
+        print("Переключение", source(), "→", lang, flush=True)
+        key("q")
+        settle(lambda: source() == lang)
+        ready = time.monotonic() + 0.3
+        settle(lambda: time.monotonic() > ready)
+    for setting, lang in [("false", "us"), ("true", "ru")]:
+        cli("set", "switch-selection", setting)
+        fill("🙂ghbdtn🙂", (1, 7))
+        key("m")
+        ready = time.monotonic() + 0.3
+        settle(lambda: time.monotonic() > ready)
+        settle(lambda: source() == lang)
+        check("🙂привет🙂", "группа выделения", (1, 7))
+        key("u")
+        settle(lambda: source() == "us")
+        check("🙂ghbdtn🙂", "группа отмены", (1, 7))
+        ready = time.monotonic() + 0.3
+        settle(lambda: time.monotonic() > ready)
+    if os.environ["GDK_BACKEND"] == "x11":
+        x.XCloseDisplay(d)
+    cli("remove", "hotkeys", "switch")
+    print("GTK — источники, переключение выделения и отмена", flush=True)
 
 
 def check_learning(boundary, key, check):
