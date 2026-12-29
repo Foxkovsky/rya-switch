@@ -1,0 +1,353 @@
+//! Shared settings for the command line, the tray and the preferences window.
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+mod store;
+pub use store::storage_dir;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub options: BTreeMap<String, String>,
+    pub lists: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+pub const LISTS: &[(&str, &str)] = &[
+    ("exceptions", "Исключения"),
+    ("rules", "Правила"),
+    ("expansions", "Автозамены"),
+    ("hotkeys", "Горячие клавиши"),
+    ("search-exceptions", "Исключения поиска"),
+];
+
+// The schema supplies both the controls and their defaults. Values in the
+// options map only override defaults, so new settings need no migration.
+macro_rules! settings {
+    ($(($key:literal, $label:literal, $kind:literal, $default:literal)),* $(,)?) => {
+        pub fn options() -> &'static [(&'static str, &'static str, &'static str)] {
+            &[$(($key, $label, $kind)),*]
+        }
+
+        fn default_value(key: &str) -> &'static str {
+            match key { $($key => $default,)* _ => "" }
+        }
+    };
+}
+
+settings! {
+    ("auto", "Автоматическое исправление", "bool", "true"),
+    ("autostart", "Запускать при входе", "bool", "false"),
+    ("floating", "Плавающий индикатор", "bool", "false"),
+    ("pinned", "Закрепить индикатор", "bool", "false"),
+    ("autohide", "Скрывать индикатор после набора", "bool", "false"),
+    ("sounds", "Звуки", "bool", "false"),
+    ("hints", "Подсказки в поле проверки", "bool", "true"),
+    ("notifications", "Уведомления", "bool", "true"),
+    ("updates", "Проверять обновления", "bool", "false"),
+    ("beta", "Предварительные версии", "bool", "false"),
+    ("search-typing", "Открывать поиск при наборе", "bool", "false"),
+    ("search-double-click", "Поиск по двойному щелчку", "bool", "false"),
+    ("learning", "Предлагать новые правила", "bool", "false"),
+    ("double-caps", "Исправлять две прописные буквы", "bool", "false"),
+    ("caps-lock", "Исправлять случайный Caps Lock", "bool", "false"),
+    ("double-space", "Запятая по двойному пробелу", "bool", "false"),
+    ("expand", "Автозамены", "bool", "true"),
+    ("history", "История буфера", "bool", "false"),
+    ("diary", "Дневник", "bool", "false"),
+    ("history-persist", "Сохранять историю после выхода", "bool", "false"),
+    ("switch-selection", "Менять язык после исправления выделения", "bool", "true"),
+    ("indicator", "Вид индикатора", "letters|flags", "letters"),
+    ("language", "Режим раскладки", "system|global|app", "system"),
+    ("search-engine", "Поисковая система", "yandex|duckduckgo", "yandex"),
+    ("layout-ru", "Русская раскладка", "ru|ru_mac", "ru"),
+    ("layout-en", "Английская раскладка", "us|gb", "us"),
+    ("search-site", "Сайт для поиска", "text", ""),
+    ("diary-days", "Срок хранения дневника в днях", "number", "30"),
+    ("diary-words", "Минимум слов для дневника", "number", "3"),
+    ("learning-count", "Отмен до предложения правила", "number", "2"),
+    ("sound-auto", "Звук автоисправления", "text", "system"),
+    ("sound-undo", "Звук отмены", "text", "system"),
+    ("sound-ru", "Звук перехода на русский", "text", "system"),
+    ("sound-en", "Звук перехода на английский", "text", "system"),
+    ("sound-typo", "Звук опечатки", "text", "system"),
+    ("sound-key", "Звук нажатия клавиши", "text", "system"),
+    ("sound-convert", "Звук ручного исправления", "text", "system"),
+    ("sound-expand", "Звук автозамены", "text", "system"),
+}
+
+// These switches require separate, explicit consent on each machine.
+const LOCAL_ONLY: &[&str] = &["autostart", "diary", "history", "history-persist"];
+
+pub fn valid_site(site: &str) -> bool {
+    site.is_empty()
+        || (site.len() <= 253
+            && site.contains('.')
+            && site.split('.').all(|label| {
+                (1..=63).contains(&label.len())
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+            }))
+}
+
+fn kind(key: &str) -> Result<&'static str, String> {
+    options()
+        .iter()
+        .find(|field| field.0 == key)
+        .map(|field| field.2)
+        .ok_or_else(|| "Неизвестный параметр. Список настроек доступен по команде keys.".into())
+}
+
+fn check_option(key: &str, value: &str) -> Result<(), String> {
+    let choice = kind(key)?;
+    let invalid = |expected: &str| format!("Параметр {key} принимает {expected}.");
+    match choice {
+        "bool" if !matches!(value, "true" | "false") => return Err(invalid("true или false")),
+        "number" => {
+            if !value.bytes().all(|b| b.is_ascii_digit())
+                || !matches!(value.parse::<u16>(), Ok(1..=3650))
+            {
+                return Err(invalid("целое число от 1 до 3650"));
+            }
+        }
+        "text" if key == "search-site" => {
+            if !valid_site(value) {
+                return Err(invalid("домен без схемы и пути или пустую строку"));
+            }
+        }
+        "text" => {
+            let path = Path::new(value);
+            let wav = path.is_absolute()
+                && path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))
+                && !value.chars().any(char::is_control);
+            if !matches!(value, "system" | "off") && !wav {
+                return Err(invalid("off, system или абсолютный путь к файлу WAV"));
+            }
+        }
+        "bool" => (),
+        values if !values.split('|').any(|v| v == value) => return Err(invalid(values)),
+        _ => (),
+    }
+    Ok(())
+}
+
+#[link(name = "libgtk-3.so.0", kind = "dylib", modifiers = "+verbatim")]
+unsafe extern "C" {
+    fn gtk_accelerator_parse(s: *const libc::c_char, key: *mut u32, modifiers: *mut u32);
+    fn gtk_accelerator_valid(key: u32, modifiers: u32) -> libc::c_int;
+}
+
+pub(crate) fn accelerator(value: &str) -> Result<(u32, u32), String> {
+    const BAD: &str = "Укажите сочетание клавиш в формате GTK, например <Control>j.";
+    // The Primary alias resolves through the active display, which a CLI
+    // running outside a graphical session need not have.
+    if value.to_ascii_lowercase().contains("<primary>") {
+        return Err("Вместо <Primary> укажите <Control>.".into());
+    }
+    let raw = std::ffi::CString::new(value).map_err(|_| BAD)?;
+    let (mut key, mut mods) = (0, 0);
+    // SAFETY: NUL terminated input, both output pointers live for this call.
+    let valid = unsafe {
+        gtk_accelerator_parse(raw.as_ptr(), &mut key, &mut mods);
+        gtk_accelerator_valid(key, mods) != 0
+    };
+    if !valid || key == 0 {
+        return Err(BAD.into());
+    }
+    Ok((key, mods))
+}
+
+fn check_list(list: &str) -> Result<(), String> {
+    LISTS
+        .iter()
+        .any(|entry| entry.0 == list)
+        .then_some(())
+        .ok_or_else(|| "Неизвестный список. Имена списков доступны по команде keys.".into())
+}
+
+impl Config {
+    pub fn load() -> Result<Self, String> {
+        store::load(&storage_dir()?)
+    }
+
+    pub fn get(&self, key: &str) -> &str {
+        self.options
+            .get(key)
+            .map_or_else(|| default_value(key), String::as_str)
+    }
+
+    pub fn enabled(&self, key: &str) -> bool {
+        self.get(key) == "true"
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        for (key, value) in &self.options {
+            check_option(key, value)?;
+        }
+        for (list, entries) in &self.lists {
+            check_list(list)?;
+            let mut used = BTreeSet::new();
+            for (key, value) in entries {
+                if key.trim().is_empty()
+                    || key.chars().any(char::is_control)
+                    || value.is_empty()
+                    || value.contains('\0')
+                {
+                    return Err("Нужны непустые ключ и значение без нулевых символов.".into());
+                }
+                match list.as_str() {
+                    "exceptions" | "search-exceptions"
+                        if !matches!(value.as_str(), "all" | "auto") =>
+                    {
+                        return Err("Для исключения укажите режим all или auto.".into());
+                    }
+                    "rules" if !matches!(value.as_str(), "keep" | "switch") => {
+                        return Err("Для правила укажите keep или switch.".into());
+                    }
+                    "hotkeys" => {
+                        if !matches!(key.as_str(), "search" | "pause" | "convert" | "undo") {
+                            return Err("Доступные команды: search, pause, convert, undo.".into());
+                        }
+                        if !used.insert(accelerator(value)?) {
+                            return Err("Сочетание уже назначено другой команде.".into());
+                        }
+                    }
+                    _ => (),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn summary(&self) -> Result<String, String> {
+        let fields: BTreeMap<_, _> = options()
+            .iter()
+            .map(|&(key, _, kind)| {
+                (
+                    key,
+                    if kind == "text" {
+                        "скрыто"
+                    } else {
+                        self.get(key)
+                    },
+                )
+            })
+            .collect();
+        let counts: BTreeMap<_, _> = LISTS
+            .iter()
+            .map(|&(key, _)| (key, self.lists.get(key).map_or(0, BTreeMap::len)))
+            .collect();
+        serde_json::to_string_pretty(&serde_json::json!({"options": fields, "lists": counts}))
+            .map_err(|_| "Не удалось сформировать сводку.".into())
+    }
+
+    fn apply(&mut self, args: &[&str]) -> Result<(), String> {
+        match args {
+            ["set", key, value] => {
+                self.options.insert((*key).into(), (*value).into());
+            }
+            ["reset", key] => {
+                kind(key)?;
+                self.options.remove(*key);
+            }
+            ["put", list, key, value] => {
+                self.lists
+                    .entry((*list).into())
+                    .or_default()
+                    .insert((*key).into(), (*value).into());
+            }
+            ["remove", list, key] => {
+                check_list(list)?;
+                let entries = self
+                    .lists
+                    .get_mut(*list)
+                    .ok_or("В списке нет такой записи.")?;
+                entries.remove(*key).ok_or("В списке нет такой записи.")?;
+                if entries.is_empty() {
+                    self.lists.remove(*list);
+                }
+            }
+            ["import", file] => {
+                let mut next = store::import(Path::new(file))?;
+                for &key in LOCAL_ONLY {
+                    next.options.remove(key);
+                    if let Some(value) = self.options.get(key) {
+                        next.options.insert(key.into(), value.clone());
+                    }
+                }
+                *self = next;
+            }
+            _ => return Err("Неверная команда настройки. См. справку --help.".into()),
+        }
+        self.validate()
+    }
+}
+
+pub fn command(args: &[String]) -> Result<String, String> {
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["config"] => Config::load()?.summary(),
+        ["get", key] => {
+            kind(key)?;
+            Ok(Config::load()?.get(key).into())
+        }
+        ["list", list] => {
+            check_list(list)?;
+            let config = Config::load()?;
+            let entries = config.lists.get(*list).cloned().unwrap_or_default();
+            serde_json::to_string_pretty(&entries).map_err(|_| "Не удалось открыть список.".into())
+        }
+        ["export", file] => {
+            let mut portable = Config::load()?;
+            for &key in LOCAL_ONLY {
+                portable.options.remove(key);
+            }
+            store::export(Path::new(file), portable)?;
+            Ok(
+                "Профиль сохранён без автозапуска и разрешений на запись истории и дневника."
+                    .into(),
+            )
+        }
+        args => {
+            let dir = storage_dir()?;
+            let _guard = store::lock(&dir)?;
+            let mut config = store::load(&dir)?;
+            config.apply(args)?;
+            let autostart = matches!(args, ["set", "autostart", _] | ["reset", "autostart"]);
+            store::save(&dir, &config, autostart)?;
+            Ok("Настройки сохранены.".into())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_settings_can_be_read_changed_and_reset() {
+        let mut cfg = Config::default();
+        let mut names = BTreeSet::new();
+        for &(key, _, kind) in options() {
+            assert!(names.insert(key));
+            let original = cfg.get(key).to_owned();
+            check_option(key, &original).unwrap();
+            let value = match kind {
+                "bool" if original == "false" => "true",
+                "bool" => "false",
+                "text" if key == "search-site" => "пример.рф",
+                "text" => "off",
+                "number" => "10",
+                choices => choices.split('|').find(|s| *s != original).unwrap(),
+            };
+            cfg.apply(&["set", key, value]).unwrap();
+            assert_eq!(cfg.get(key), value);
+            cfg.apply(&["reset", key]).unwrap();
+            assert_eq!(cfg.get(key), original);
+        }
+        assert_eq!(cfg, Config::default());
+    }
+}

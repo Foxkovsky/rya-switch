@@ -1,1 +1,3 @@
 .agent/
+/target/
+__pycache__/

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Layout Switcher
+Name[ru]=Переключатель раскладки
+Comment=Проверить и настроить переключение RU ↔ EN
+Icon=input-keyboard
+Exec=layout-switcher show
+Terminal=false
+StartupNotify=false
+Categories=Settings;Accessibility;
+Keywords=раскладка;клавиатура;язык;RU;EN;

@@ -1,0 +1,518 @@
+//! GTK and the command socket share one event loop. No user text is persisted here.
+#![allow(unsafe_op_in_unsafe_fn)]
+mod view;
+use crate::{
+    actions,
+    config::{self, Config},
+    editor,
+    gtk::*,
+    ipc, tray,
+};
+use std::{
+    io::Write,
+    os::unix::net::UnixListener,
+    ptr,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use view::View;
+
+struct Desktop {
+    socket: UnixListener,
+    view: View,
+    tray: tray::Tray,
+    cfg: Config,
+    paused: bool,
+    quitting: bool,
+    layout: String,
+    undo: Option<(String, String)>,
+    last_tick: Instant,
+    available: Option<bool>,
+    next_update: Instant,
+    worker: Option<mpsc::Receiver<Result<String, String>>>,
+    invalid: bool,
+    pending_import: Option<String>,
+}
+pub fn serve() -> Result<(), String> {
+    let socket = ipc::listen().map_err(|e| e.to_string())?;
+    let cfg = Config::load()?;
+    // The address of the state is stable until gtk_main returns. No other thread
+    // touches widgets or enters the timeout callback.
+    unsafe {
+        if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == 0 {
+            return Err("GTK не удалось подключиться к дисплею".into());
+        }
+        let mut d = Box::new(Desktop {
+            socket,
+            view: View::new(),
+            tray: tray::Tray::new(),
+            cfg,
+            paused: false,
+            quitting: false,
+            layout: editor::language().unwrap_or("—").into(),
+            undo: None,
+            last_tick: Instant::now(),
+            available: None,
+            next_update: Instant::now(),
+            worker: None,
+            invalid: false,
+            pending_import: None,
+        });
+        d.view.populate(&d.cfg, None);
+        d.render();
+        d.query();
+        g_timeout_add(20, tick, (&raw mut *d).cast());
+        gtk_main();
+    }
+    Ok(())
+}
+unsafe extern "C" fn tick(raw: P) -> i32 {
+    let app = &mut *raw.cast::<Desktop>();
+    app.tick();
+    if app.quitting {
+        gtk_main_quit();
+        0
+    } else {
+        1
+    }
+}
+impl Desktop {
+    unsafe fn tick(&mut self) {
+        for _ in 0..8 {
+            let Some((cmd, mut client)) = ipc::receive(&self.socket) else {
+                break;
+            };
+            let reply = match cmd.as_str() {
+                "enabled" => {
+                    if self.paused || self.quitting {
+                        "off".into()
+                    } else {
+                        "on".into()
+                    }
+                }
+                "show" | "settings" | "start" | "status" | "pause" | "resume" | "stop"
+                | "search" | "toggle-pause" => {
+                    self.dispatch(&cmd);
+                    if self.quitting {
+                        "Остановлен".to_string()
+                    } else {
+                        self.summary()
+                    }
+                }
+                _ if cmd.starts_with("find ") && !self.paused => {
+                    let q = &cmd[5..];
+                    if !q.chars().any(char::is_control) && q.len() <= 4096 {
+                        write(self.view.query, q);
+                        self.view.show("search");
+                        gtk_editable_set_position(self.view.query, -1);
+                    }
+                    "ok".to_string()
+                }
+                _ if cmd.starts_with("event ") => {
+                    let event = &cmd[6..];
+                    self.tray.key_activity();
+                    if !self.paused
+                        && matches!(
+                            event,
+                            "undo" | "convert" | "expand" | "auto" | "key" | "typo"
+                        )
+                    {
+                        let _ = tray::play(&self.cfg, event);
+                        if event == "auto" && self.cfg.enabled("notifications") {
+                            self.tray.notify(tray::Notice::Corrected);
+                        }
+                    }
+                    "ok".to_string()
+                }
+                _ => "Команда недоступна".into(),
+            };
+            let _ = client.write_all(reply.as_bytes());
+        }
+        for cmd in take() {
+            self.dispatch(&cmd)
+        }
+        while let Some(cmd) = self.tray.poll() {
+            self.dispatch(&cmd)
+        }
+        if self.last_tick.elapsed() >= Duration::from_millis(250) {
+            self.last_tick = Instant::now();
+            self.reload();
+            let lang = editor::language().unwrap_or("—");
+            if lang != self.layout {
+                self.layout = lang.to_owned();
+                if !self.paused && lang != "—" {
+                    let _ = tray::play(&self.cfg, if lang == "RU" { "ru" } else { "en" });
+                }
+                self.render();
+            }
+            self.tray.update(&self.cfg, self.paused, &self.layout);
+            let available = self.tray.available();
+            if self.available != Some(available) {
+                self.available = Some(available);
+                set(
+                    self.view.no_tray,
+                    if available {
+                        "Значок доступен в системном трее."
+                    } else {
+                        "Трей недоступен. Используйте меню приложений или команду layout-switcher show."
+                    },
+                );
+                self.view.message(if available {
+                    "Изменения сохраняются автоматически"
+                } else {
+                    "Трей недоступен · Открыть окно снова можно командой layout-switcher show"
+                });
+            }
+            if let Some(r) = &self.worker
+                && let Ok(result) = r.try_recv()
+            {
+                self.worker = None;
+                self.view.message(&result.unwrap_or_else(|e| e));
+            }
+            if self.cfg.enabled("updates")
+                && self.worker.is_none()
+                && Instant::now() >= self.next_update
+            {
+                self.dispatch("updates");
+            }
+        }
+    }
+    unsafe fn reload(&mut self) {
+        match Config::load() {
+            Ok(cfg) => {
+                if self.invalid {
+                    self.view.message("Настройки восстановлены.");
+                    self.invalid = false;
+                }
+                if cfg != self.cfg {
+                    let old = std::mem::replace(&mut self.cfg, cfg);
+                    self.view.populate(&self.cfg, Some(&old));
+                    self.render();
+                    self.query();
+                }
+            }
+            Err(_) => {
+                if !self.invalid && self.cfg.enabled("notifications") {
+                    self.tray.notify(tray::Notice::BadProfile);
+                }
+                self.invalid = true;
+                self.view
+                    .message("Не удалось прочитать профиль. Сохранены последние рабочие значения.");
+            }
+        }
+    }
+    fn summary(&self) -> String {
+        format!(
+            "{} · {} · авто {} · трей {} · окно {} · PID {}",
+            if self.paused {
+                "Пауза"
+            } else {
+                "Работает"
+            },
+            self.layout,
+            if self.cfg.enabled("auto") {
+                "вкл"
+            } else {
+                "выкл"
+            },
+            if self.tray.available() {
+                "есть"
+            } else {
+                "недоступен"
+            },
+            if unsafe { gtk_widget_get_visible(self.view.window) } != 0 {
+                "открыто"
+            } else {
+                "скрыто"
+            },
+            std::process::id()
+        )
+    }
+    unsafe fn render(&mut self) {
+        let v = &self.view;
+        set(
+            v.status,
+            if self.paused {
+                "Ⅱ   На паузе"
+            } else {
+                "●   Работает"
+            },
+        );
+        gtk_button_set_label(
+            v.pause,
+            c(if self.paused {
+                "Возобновить"
+            } else {
+                "Приостановить"
+            })
+            .as_ptr(),
+        );
+        mark(v.en, "current", self.layout == "EN");
+        mark(v.ru, "current", self.layout == "RU");
+        let lang = match self.layout.as_str() {
+            "RU" => "Активна русская",
+            "EN" => "Активна английская",
+            _ => "Системный язык не определён",
+        };
+        let en = if self.cfg.get("layout-en") == "us" {
+            "США"
+        } else {
+            "Британия"
+        };
+        let ru = if self.cfg.get("layout-ru") == "ru" {
+            "ЙЦУКЕН"
+        } else {
+            "Русская Mac"
+        };
+        set(v.pair, &format!("{lang}   ·   {en} / {ru}"));
+        self.tray.update(&self.cfg, self.paused, &self.layout);
+        self.preview();
+    }
+    fn excluded(&self, manual: bool) -> bool {
+        self.cfg
+            .lists
+            .get("exceptions")
+            .and_then(|m| m.get("layout-switcher"))
+            .is_some_and(|s| s == "all" || !manual)
+    }
+    unsafe fn preview(&self) {
+        let input = read(self.view.sample);
+        let line = if self.paused {
+            "Проверка приостановлена".into()
+        } else if self.excluded(false) {
+            "Автоматика отключена для этого окна".into()
+        } else if !self.cfg.enabled("hints") {
+            String::new()
+        } else if input.is_empty() {
+            "Пример     ghbdtn  →  привет".into()
+        } else {
+            let (out, l) = actions::preview(&self.cfg, &input, &self.layout, false);
+            if out == input {
+                "Без изменений".into()
+            } else {
+                format!("→   {out}     ·     {l}")
+            }
+        };
+        set(self.view.result, &line);
+    }
+    unsafe fn query(&self) {
+        let q = read(self.view.query);
+        let preview = actions::search_text(&q, self.cfg.get("search-site")).unwrap_or_else(|s| s);
+        set(
+            self.view.recipient,
+            &format!("{}  ·  {}", self.cfg.get("search-engine"), preview),
+        );
+        let choices = actions::suggestions(&q);
+        let active = !choices.is_empty();
+        gtk_widget_set_sensitive(self.view.suggestion, active.into());
+        let hint = choices
+            .first()
+            .and_then(|s| s.split_whitespace().last())
+            .unwrap_or("подсказка");
+        gtk_button_set_label(self.view.suggestion, c(&format!("＋ {hint}")).as_ptr());
+    }
+    fn worker(
+        &mut self,
+        f: impl FnOnce() -> Result<String, String> + Send + 'static,
+    ) -> Result<(), String> {
+        if self.worker.is_some() {
+            return Err("Дождитесь завершения предыдущей команды.".into());
+        }
+        let (tx, rx) = mpsc::channel();
+        self.worker = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(f());
+        });
+        Ok(())
+    }
+    unsafe fn save(&mut self, args: &[&str]) -> Result<(), String> {
+        let result = config::command(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        if let Err(e) = result {
+            self.view.populate(&self.cfg, None);
+            return Err(e);
+        }
+        self.reload();
+        self.view.message("Изменения сохранены");
+        Ok(())
+    }
+    unsafe fn dispatch(&mut self, cmd: &str) {
+        if let Err(e) = self.command(cmd) {
+            self.view.message(&e)
+        }
+    }
+    unsafe fn command(&mut self, cmd: &str) -> Result<(), String> {
+        if cmd != "import" {
+            self.pending_import = None;
+        }
+        let v = &self.view;
+        match cmd {
+            "status" | "start" => self.reload(),
+            "show" => v.show("home"),
+            "settings" | "search" => v.show(cmd),
+            "stop" => self.quitting = true,
+            "pause" | "resume" | "toggle-pause" => {
+                let paused = cmd == "pause" || (cmd == "toggle-pause" && !self.paused);
+                if paused != self.paused {
+                    self.paused = paused;
+                    self.undo = None;
+                    self.render();
+                    if self.cfg.enabled("notifications") {
+                        self.tray.notify(if paused {
+                            tray::Notice::Paused
+                        } else {
+                            tray::Notice::Resumed
+                        });
+                    }
+                }
+            }
+            "toggle-auto" | "toggle-sound" => {
+                let key = if cmd == "toggle-auto" {
+                    "auto"
+                } else {
+                    "sounds"
+                };
+                let state = if self.cfg.enabled(key) {
+                    "false"
+                } else {
+                    "true"
+                };
+                self.save(&["set", key, state])?;
+            }
+            "toggle-layout" => {
+                if !editor::switch(if self.layout == "RU" { "EN" } else { "RU" }) {
+                    v.message(
+                        "Выберите RU и EN в настройках рабочего стола. Смена языка требует X11.",
+                    );
+                }
+            }
+            "list" => {
+                quiet(|| select(v.items, ""));
+                v.reload_list(&self.cfg);
+            }
+            "pick" => v.pick(&self.cfg),
+            "new" => {
+                select(v.items, "");
+                v.pick(&self.cfg);
+                gtk_widget_grab_focus(v.key);
+            }
+            "put" | "remove" => {
+                let (list, key, value) = (selected(v.list), read(v.key), read(v.value));
+                if cmd == "put" {
+                    self.save(&["put", &list, &key, &value])?;
+                    select(self.view.items, &key);
+                } else {
+                    self.save(&["remove", &list, &key])?;
+                }
+            }
+            "preview" => {
+                self.tray.key_activity();
+                self.undo = None;
+                self.preview();
+            }
+            "convert" | "apply" => {
+                let force = cmd == "convert";
+                if self.paused || self.excluded(force) {
+                    return Err("Обработка отключена".into());
+                }
+                let input = read(v.sample);
+                let (out, _) = actions::preview(&self.cfg, &input, &self.layout, force);
+                if input != out {
+                    self.undo = Some((out.clone(), input));
+                    quiet(|| write(v.sample, &out));
+                    set(v.result, "Готово · Можно отменить");
+                    let _ = tray::play(&self.cfg, if force { "convert" } else { "auto" });
+                } else {
+                    self.preview();
+                }
+            }
+            "undo" => {
+                if let Some((out, input)) = self.undo.take()
+                    && read(v.sample) == out
+                {
+                    write(v.sample, &input);
+                    let _ = tray::play(&self.cfg, "undo");
+                } else {
+                    return Err("Нет исправления для отмены".into());
+                }
+            }
+            "query" => self.query(),
+            "suggestion" => {
+                if let Some(s) = actions::suggestions(&read(v.query)).first() {
+                    write(v.query, s);
+                }
+            }
+            "clear" => write(v.query, ""),
+            _ if cmd.starts_with("submit/") => {
+                if self.paused
+                    || self
+                        .cfg
+                        .lists
+                        .get("search-exceptions")
+                        .and_then(|m| m.get("layout-switcher"))
+                        .is_some_and(|v| v == "all")
+                    || self.excluded(true)
+                {
+                    return Err("Поиск отключён".into());
+                }
+                let q = read(v.query);
+                let site = self.cfg.get("search-site").to_owned();
+                if site != v.field("search-site") {
+                    return Err("Подтвердите сайт галочкой рядом с полем.".into());
+                }
+                if gtk_widget_get_mapped(v.query) == 0
+                    || cmd != confirmed_command(&q, &site, self.cfg.get("search-engine"))
+                    || Config::load()? != self.cfg
+                {
+                    return Err("Данные изменились. Проверьте запрос и повторите отправку.".into());
+                }
+                actions::search_text(&q, &site)?;
+                let cfg = self.cfg.clone();
+                self.worker(move || actions::search(&cfg, &q, &site))?;
+            }
+            "reset-search" => {
+                for key in [
+                    "search-site",
+                    "search-engine",
+                    "search-typing",
+                    "search-double-click",
+                ] {
+                    self.save(&["reset", key])?;
+                }
+                self.view.populate(&self.cfg, None);
+                self.query();
+            }
+            "updates" => {
+                v.message("Проверяем данные APT…");
+                let cfg = self.cfg.clone();
+                self.worker(move || actions::updates(&cfg))?;
+                self.next_update = Instant::now() + Duration::from_secs(86400);
+            }
+            "export" | "import" => {
+                let file = read(v.file);
+                if !std::path::Path::new(&file).is_absolute() {
+                    return Err("Укажите полный путь к файлу.".into());
+                }
+                if cmd == "import" && self.pending_import.take().as_ref() != Some(&file) {
+                    self.pending_import = Some(file);
+                    return Err("Повторите импорт, чтобы заменить настройки и списки.".into());
+                }
+                self.save(&[cmd, &file])?;
+            }
+            _ => {
+                if let Some((op, key)) = cmd.split_once('/') {
+                    match op {
+                        "page" => v.navigate(key),
+                        "set" => self.save(&["set", key, &v.field(key)])?,
+                        "reset" => {
+                            self.save(&["reset", key])?;
+                            self.view.populate(&self.cfg, None);
+                        }
+                        "play" => tray::preview(&self.cfg, key)?,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

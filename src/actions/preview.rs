@@ -1,0 +1,253 @@
+//! A local test field, not a global input method. No profile, clipboard or device reads.
+use crate::config::Config;
+
+// Physical keys from the number row through the bottom row, unshifted then shifted.
+const US: &str = concat!(
+    "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./",
+    "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?"
+);
+const GB: &str = concat!(
+    "`1234567890-=qwertyuiop[]#asdfghjkl;'zxcvbnm,./",
+    "¬!\"£$%^&*()_+QWERTYUIOP{}~ASDFGHJKL:@ZXCVBNM<>?"
+);
+const RU: &str = concat!(
+    "ё1234567890-=йцукенгшщзхъ\\фывапролджэячсмитьбю.",
+    "Ё!\"№;%:?*()_+ЙЦУКЕНГШЩЗХЪ/ФЫВАПРОЛДЖЭЯЧСМИТЬБЮ,"
+);
+const RU_MAC: &str = concat!(
+    "<1234567890-=йцукенгшщзхъёфывапролджэячсмитьбю/",
+    ">!\"№%:,.;()_+ЙЦУКЕНГШЩЗХЪЁФЫВАПРОЛДЖЭЯЧСМИТЬБЮ?"
+);
+// Deliberately small vocabulary for trying the settings without a trained recognizer.
+// Unknown and ambiguous words are left intact. No reference or evaluation data is loaded.
+const WORDS: &str = "привет здравствуйте доброе утро добрый день вечер ночь спасибо пожалуйста
+    как дела хорошо можно здесь сегодня завтра вчера пока мир приветствую это тест пример
+    проверка раскладки раскладка текст клавиатура работа работает письмо команда слово
+    добро пожаловать новый год всем приветик русский английский язык сообщение
+    hello hi world good morning evening night welcome thanks thank please today tomorrow
+    yesterday goodbye how are you fine test example text keyboard layout switch language
+    russian english message work linux window computer new year";
+
+fn convert(cfg: &Config, input: &str, from: &str) -> String {
+    let ru = if cfg.get("layout-ru") == "ru_mac" {
+        RU_MAC
+    } else {
+        RU
+    };
+    let en = if cfg.get("layout-en") == "gb" { GB } else { US };
+    let (src, dst) = if from == "RU" { (ru, en) } else { (en, ru) };
+    input
+        .chars()
+        .map(|ch| {
+            src.chars()
+                .zip(dst.chars())
+                .find_map(|(a, b)| (ch == a).then_some(b))
+                .unwrap_or(ch)
+        })
+        .collect()
+}
+
+fn direction(text: &str, fallback: &str) -> &'static str {
+    match text
+        .chars()
+        .find(|c| c.is_ascii_alphabetic() || matches!(c, 'А'..='я' | 'Ё' | 'ё'))
+    {
+        Some(c) if c.is_ascii() => "EN",
+        Some(_) => "RU",
+        None if fallback == "RU" => "RU",
+        _ => "EN",
+    }
+}
+
+fn other(layout: &str) -> &'static str {
+    if layout == "RU" { "EN" } else { "RU" }
+}
+
+fn normalize_case(cfg: &Config, word: &str) -> String {
+    let mut chars = word.chars();
+    let (Some(a), Some(b), Some(c)) = (chars.next(), chars.next(), chars.next()) else {
+        return word.to_owned();
+    };
+    if cfg.enabled("double-caps")
+        && a.is_uppercase()
+        && b.is_uppercase()
+        && c.is_lowercase()
+        && !chars.as_str().is_empty()
+        && chars.clone().all(char::is_lowercase)
+    {
+        return format!("{a}{}{c}{}", b.to_lowercase(), chars.as_str());
+    }
+    if cfg.enabled("caps-lock")
+        && a.is_lowercase()
+        && b.is_uppercase()
+        && c.is_uppercase()
+        && chars.clone().all(char::is_uppercase)
+    {
+        return format!(
+            "{}{}{}{}",
+            a.to_uppercase(),
+            b.to_lowercase(),
+            c.to_lowercase(),
+            chars.as_str().to_lowercase()
+        );
+    }
+    word.to_owned()
+}
+
+fn entry<'a>(cfg: &'a Config, list: &str, word: &str) -> Option<&'a str> {
+    let entries = cfg.lists.get(list)?;
+    entries
+        .get(word)
+        .or_else(|| entries.get(&word.to_lowercase()))
+        .map(String::as_str)
+}
+
+fn token(cfg: &Config, word: &str, layout: &mut &'static str) -> String {
+    let rule = entry(cfg, "rules", word);
+    if rule == Some("keep") {
+        return word.to_owned();
+    }
+    let source = direction(word, layout);
+    let converted = convert(cfg, word, source);
+    if cfg.enabled("expand") {
+        if let Some(text) = entry(cfg, "expansions", word) {
+            return text.to_owned();
+        }
+        if let Some(text) = entry(cfg, "expansions", &converted) {
+            *layout = other(source);
+            return text.to_owned();
+        }
+    }
+    if cfg.enabled("auto") {
+        let target = converted.to_lowercase();
+        let known = WORDS.split_whitespace().any(|w| w == target);
+        let same_script = word
+            .chars()
+            .all(|c| !c.is_alphabetic() || (source == "EN") == c.is_ascii());
+        if rule == Some("switch") || (known && same_script) {
+            *layout = other(source);
+            return normalize_case(cfg, &converted);
+        }
+    }
+    normalize_case(cfg, word)
+}
+
+/// Return the text and simulated next layout. The caller handles pause and application exclusions.
+pub fn preview(cfg: &Config, input: &str, layout: &str, force: bool) -> (String, String) {
+    let mut next = if layout == "RU" { "RU" } else { "EN" };
+    if force {
+        let source = direction(input, next);
+        let converted = convert(cfg, input, source);
+        if converted != input {
+            next = other(source)
+        }
+        return (converted, next.into());
+    }
+    let mut result = String::with_capacity(input.len());
+    let mut rest = input;
+    while !rest.is_empty() {
+        let (part, tail) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+        let spaces = tail.trim_start();
+        let separator = &tail[..tail.len() - spaces.len()];
+        if !part.is_empty() {
+            let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+            result.push_str(&token(cfg, word, &mut next));
+            result.push_str(&part[word.len()..]);
+        }
+        if separator == "  " && cfg.enabled("double-space") && part.ends_with(char::is_alphabetic) {
+            result.push_str(", ");
+        } else {
+            result.push_str(separator);
+        }
+        rest = spaces;
+    }
+    (result, next.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn config() -> Config {
+        let mut cfg = Config::default();
+        for name in ["auto", "expand", "double-caps", "caps-lock", "double-space"] {
+            cfg.options.insert(name.into(), "true".into());
+        }
+        cfg
+    }
+
+    #[test]
+    fn converts_physical_keys_and_preserves_non_keyboard_characters() {
+        let mut cfg = config();
+        assert_eq!(convert(&cfg, "Ghbdtn? vbh! 🙂", "EN"), "Привет, мир! 🙂");
+        assert_eq!(convert(&cfg, "Ёжик", "RU"), "~;br");
+        for (en_key, en) in [("us", US), ("gb", GB)] {
+            cfg.options.insert("layout-en".into(), en_key.into());
+            for (ru_key, ru) in [("ru", RU), ("ru_mac", RU_MAC)] {
+                cfg.options.insert("layout-ru".into(), ru_key.into());
+                assert_eq!(convert(&cfg, en, "EN"), ru);
+                assert_eq!(convert(&cfg, ru, "RU"), en);
+            }
+        }
+        assert_eq!(convert(&cfg, "£#@^", "EN"), "№ёЭ,");
+    }
+
+    #[test]
+    fn handles_both_directions_without_touching_ambiguous_words() {
+        let cfg = config();
+        for (text, source, want, layout) in [
+            ("ghbdtn", "EN", "привет", "RU"),
+            ("руддщ ", "RU", "hello ", "EN"),
+            (" Ghbdtn, vbh!\n", "EN", " Привет, мир!\n", "RU"),
+            ("пщщв ьщктштп", "RU", "good morning", "EN"),
+            ("her", "EN", "her", "EN"),
+            ("рук", "RU", "рук", "RU"),
+            (
+                "ghbdtn.com https://ghbdtn.org",
+                "EN",
+                "ghbdtn.com https://ghbdtn.org",
+                "EN",
+            ),
+        ] {
+            assert_eq!(
+                preview(&cfg, text, source, false),
+                (want.into(), layout.into()),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn manual_mode_and_explicit_rules() {
+        let mut cfg = config();
+        let rules = cfg.lists.entry("rules".into()).or_default();
+        rules.insert("ghbdtn".into(), "keep".into());
+        rules.insert("her".into(), "switch".into());
+        assert_eq!(preview(&cfg, "ghbdtn", "EN", false).0, "ghbdtn");
+        assert_eq!(preview(&cfg, "her", "EN", false).0, "рук");
+        cfg.options.insert("auto".into(), "false".into());
+        assert_eq!(preview(&cfg, "her", "EN", false).0, "her");
+        assert_eq!(preview(&cfg, "руддщ", "RU", false).0, "руддщ");
+        assert_eq!(
+            preview(&cfg, "ghbdtn", "EN", true),
+            ("привет".into(), "RU".into())
+        );
+    }
+
+    #[test]
+    fn expansions_are_not_recursive_and_typo_switches_are_independent() {
+        let mut cfg = config();
+        let list = cfg.lists.entry("expansions".into()).or_default();
+        list.insert("тст".into(), "тест".into());
+        list.insert("тест".into(), "повтор".into());
+        assert_eq!(preview(&cfg, "тст ncn", "EN", false).0, "тест тест");
+        assert_eq!(
+            preview(&cfg, "ПРивет  пРИВЕТ СПб", "RU", false).0,
+            "Привет, Привет СПб"
+        );
+        for name in ["expand", "double-caps", "caps-lock", "double-space"] {
+            cfg.options.insert(name.into(), "false".into());
+        }
+        let text = "тст  ПРивет пРИВЕТ";
+        assert_eq!(preview(&cfg, text, "RU", false).0, text);
+    }
+}
