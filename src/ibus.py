@@ -116,8 +116,8 @@ class Engine(I.Engine):
     # string, only a one-use match for the same client, context and position.
     last_edit = None
     reconnected = None
-    # Preedit clients have no reliable surrounding text. Retain at most
-    # three script markers, scoped to this focus, epoch and keyboard switch.
+    # One-use handoff across a Cinnamon engine replacement. Preedit clients
+    # retain only script markers. Direct clients can recheck a cursor hash.
     hint = last_hint = reconnected_hint = None
     fresh = True
     pending = ""
@@ -126,6 +126,10 @@ class Engine(I.Engine):
 
     def composing(self):
         return self.proxy or not self.caps & I.Capabilite.SURROUNDING_TEXT
+
+    def remember_context(self):
+        Engine.last_hint = (self.path, self.app, self.window,
+                            (self.hint, self.span), time.monotonic() + 5)
 
     def focused(self):
         if not self.path or BUS.current_input_context() != self.path:
@@ -285,7 +289,7 @@ class Engine(I.Engine):
                     markers = recent + recent_scripts(output)
                     self.hint = (session, time.monotonic() + 15, markers[-3:])
                     if self.proxy:
-                        Engine.last_hint = (self.path, self.app, self.window, self.hint, time.monotonic() + 5)
+                        self.remember_context()
                 if result:
                     self.applied()
                 return not manual or result is not None
@@ -315,7 +319,7 @@ class Engine(I.Engine):
         # Keep only counters and the checked cursor fingerprint.
         keep_length = not self.composing() and self.app in ("firefox", "firefox-bin")
         typed, span = self.typed, self.span
-        if self.hint:
+        if self.hint or self.span:
             Engine.last_hint = None
         self.clear()
         if keep_length:
@@ -396,12 +400,18 @@ class Engine(I.Engine):
         if key in (I.KEY_Control_L, I.KEY_Control_R, I.KEY_Alt_L, I.KEY_Alt_R,
                    I.KEY_Shift_L, I.KEY_Shift_R):
             return False
+        if self.span and key in (I.KEY_Super_L, I.KEY_Super_R):
+            return False  # Cinnamon consumes Space in Super+Space.
         saved = Engine.reconnected
         Engine.last_edit = Engine.reconnected = None
         hint = Engine.reconnected_hint
         Engine.last_hint = Engine.reconnected_hint = None
-        if self.proxy and not self.pending and hint and hint[:3] == (self.path, self.app, self.window):
-            self.hint = hint[3]
+        if not self.pending and hint and hint[:3] == (self.path, self.app, self.window):
+            markers, span = hint[3]
+            if self.proxy:
+                self.hint = markers
+            elif not self.composing():
+                self.span = span
         # A Wayland text-input proxy may advertise surrounding text even
         # when the actual editor provides a stale or synthetic document.
         # In that case compose only the pending input, never delete text.
@@ -488,6 +498,8 @@ class Engine(I.Engine):
             if op == "space":
                 self.span = (pos + 1, hash((prefix + " ")[-66:]), time.monotonic() + 8,
                              len(word) + 1, epoch)
+                if word in INITIALS:
+                    self.remember_context()
             return False
         new = replacement + (" " if op == "space" else tail)
         count = len(word) + len(tail)

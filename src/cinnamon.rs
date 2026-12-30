@@ -125,7 +125,9 @@ thread_local! {
     static EPOCH: Cell<usize> = const { Cell::new(0) };
     static RETRIES: Cell<u8> = const { Cell::new(0) };
     static RETRY_SCHEDULED: Cell<bool> = const { Cell::new(false) };
-    static PENDING: Cell<Option<&'static str>> = const { Cell::new(None) };
+    // Keep the requested target until a fresh snapshot, even if its signal
+    // already arrived. A rapid undo must not use the old cached source.
+    static PENDING: Cell<Option<(&'static str, bool)>> = const { Cell::new(None) };
     static FAILED: Cell<bool> = const { Cell::new(false) };
     static NOTICE: Cell<Option<bool>> = const { Cell::new(None) };
 }
@@ -189,13 +191,32 @@ unsafe extern "C" fn owner(proxy: P, _: P, _: P) {
     RETRIES.set(0);
     refresh(proxy);
 }
-unsafe extern "C" fn signal(proxy: P, _: Str, name: Str, _: P, _: P) {
+unsafe fn confirm_signal(args: P) {
+    let Some((target, false)) = PENDING.get() else {
+        return;
+    };
+    if SOURCES.get().is_none() || g_variant_is_of_type(args, c"(s)".as_ptr()) == 0 {
+        return;
+    }
+    // A user can press Super+Space again before GetInputSources returns.
+    // Cinnamon already announced the requested XKB source. A later snapshot
+    // describes the user's new choice, not a failure of the first switch.
+    let id = Value(g_variant_get_child_value(args, 0));
+    let layout = id.bytes().split(|b| *b == b'+').next().unwrap_or_default();
+    if matches!((target, layout), ("RU", b"ru") | ("EN", b"us" | b"gb")) {
+        PENDING.set(Some((target, true)));
+    }
+}
+unsafe extern "C" fn signal(proxy: P, _: Str, name: Str, args: P, _: P) {
     match CStr::from_ptr(name).to_bytes() {
         b"InputSourcesChanged" => {
             SOURCES.set(None);
             refresh(proxy);
         }
-        b"CurrentInputSourceChanged" => refresh(proxy),
+        b"CurrentInputSourceChanged" => {
+            confirm_signal(args);
+            refresh(proxy);
+        }
         _ => {}
     }
 }
@@ -256,10 +277,10 @@ pub fn init() {
 // An editor has its own proxy and GTK thread. Forward only the result of a
 // requested change, never the source, application identity or input text.
 fn finish_pending(actual: Option<&str>) {
-    let Some(expected) = PENDING.take() else {
+    let Some((expected, confirmed)) = PENDING.take() else {
         return;
     };
-    let failed = Some(expected) != actual;
+    let failed = actual.is_none() || (!confirmed && Some(expected) != actual);
     if std::env::var("LAYOUT_SWITCHER_PID")
         .ok()
         .and_then(|v| v.parse().ok())
@@ -328,7 +349,7 @@ pub fn switch(lang: &str) -> bool {
     let Some(s) = SOURCES.get() else { return false };
     // A rapid undo must send the reverse request even if the previous
     // activation has not yet been confirmed by the shell.
-    if PENDING.get().or(s.current) == Some(lang) {
+    if PENDING.get().map(|(target, _)| target).or(s.current) == Some(lang) {
         return true;
     }
     let (target, index) = match lang {
@@ -344,10 +365,10 @@ pub fn switch(lang: &str) -> bool {
             return false;
         };
         EPOCH.set(EPOCH.get().wrapping_add(1));
-        PENDING.set(Some(target));
+        PENDING.set(Some((target, false)));
         unsafe {
-            // g_dbus_proxy_call consumes the floating tuple. Report a change only
-            // when a later GetInputSources confirms the new current source.
+            // g_dbus_proxy_call consumes the floating tuple. Wait for Cinnamon
+            // to confirm via CurrentInputSourceChanged or GetInputSources.
             g_dbus_proxy_call(
                 proxy.0,
                 c"ActivateInputSourceIndex".as_ptr(),
@@ -366,13 +387,39 @@ pub fn switch(lang: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn sample(text: &str) -> Option<Sources> {
+    fn variant(text: &str) -> Value {
         let raw = std::ffi::CString::new(text).unwrap();
         unsafe {
             let v = g_variant_parse(null(), raw.as_ptr(), null(), null_mut(), null_mut());
             assert!(!v.is_null());
-            parse(Value(v))
+            Value(v)
         }
+    }
+    fn sample(text: &str) -> Option<Sources> {
+        unsafe { parse(variant(text)) }
+    }
+    #[test]
+    fn manual_reversal_does_not_erase_a_confirmed_switch() {
+        SOURCES.set(Some(Sources {
+            current: Some("EN"),
+            en: Some(0),
+            ru: Some(1),
+        }));
+        PENDING.set(Some(("RU", false)));
+        for id in ["(true,)", "('de',)", "('us',)"] {
+            unsafe { confirm_signal(variant(id).0) }
+            assert_eq!(PENDING.get(), Some(("RU", false)));
+        }
+        unsafe {
+            confirm_signal(variant("('ru+phonetic',)").0);
+            confirm_signal(variant("('us',)").0);
+        }
+        assert_eq!(PENDING.get(), Some(("RU", true)));
+        finish_pending(Some("EN"));
+        assert!(status_suffix().is_empty());
+        PENDING.set(Some(("RU", false)));
+        finish_pending(Some("EN"));
+        assert!(!status_suffix().is_empty());
     }
     #[test]
     fn reading_a_warning_does_not_clear_the_status() {

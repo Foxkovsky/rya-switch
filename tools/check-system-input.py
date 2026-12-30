@@ -151,6 +151,10 @@ def check_prose(k, clear, check, *, undo=False):
     if undo:
         clear(0)
         k.type([56, 65])
+        if k.compositor:
+            k.type([65], [133])  # Super+Space
+            wait(lambda: k.source() == "ru", "Super+Space после b")
+        # Also align the outer Xvfb keyboard after Cinnamon switched.
         k.prepare(1)
         k.type([27, 41, 27, 65])
         check("Продолжение на русском после b", "и как ", "ru")
@@ -274,6 +278,18 @@ def check(args):
             k.type([30], [37, 64])
             verify("[kt, ", "us", 2)
             check_prose(k, clean, lambda _, text, lang: verify(text, lang, 2), undo=True)
+            if shell:
+                # Reverse an automatic switch via Cinnamon's own shortcut,
+                # before the daemon necessarily sees its GetInputSources reply.
+                clean()
+                k.type(SAMPLE)
+                wait(lambda: k.source() == "ru", "автопереход на RU")
+                k.type([65], [133])  # Super+Space
+                wait(lambda: k.source() == "us", "возврат на EN по Super+Space")
+                verify("привет ", "us", 2)
+                status = cli("status")
+                need(engine() == ENGINE and "IBus подключён" in status
+                     and "Cinnamon не подтвердил" not in status, "Super+Space: " + status)
         else:
             k.type(SAMPLE)
             verify("привет ", "ru")
