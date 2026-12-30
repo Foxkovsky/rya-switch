@@ -7,22 +7,33 @@
 #include "rya.h"
 #include "auto.h"
 #include "web.h"
+#include "service.h"
 
 _Static_assert(sizeof(wchar_t) == 2, "Windows UTF-16 wchar_t required");
 #define MAX_UNITS (16u * 1024u * 1024u)
 #define S(v) MulDiv((v), (int)g_dpi, 96)
-enum { ID_EN_RU = 1001, ID_RU_EN, ID_COPY, ID_MAC, ID_GB, ID_INPUT, ID_OUTPUT, ID_AUTO, ID_WEB };
+enum { ID_EN_RU = 1001, ID_RU_EN, ID_COPY, ID_MAC, ID_GB, ID_INPUT, ID_OUTPUT, ID_AUTO, ID_WEB, ID_TSF };
 static HINSTANCE g_inst;
 #define WEB_LABEL L"Разрешить исправления в браузере через расширение RЯ Switch"
-static HWND g_web, g_auto, g_input, g_output, g_source, g_result, g_to_ru, g_to_en, g_copy, g_mac, g_gb, g_status;
+static HWND g_tsf, g_web, g_auto, g_input, g_output, g_source, g_result, g_to_ru, g_to_en, g_copy, g_mac, g_gb, g_status;
 static BOOL g_test, g_failed, g_enabled;
 enum { AUTO_TIMER = 1 };
 static UINT_PTR g_web_epoch;
 
+static void disable_service(HWND hwnd) {
+    if (RemovePropW(hwnd, RYA_TSF_ENABLED) && !g_test && FAILED(rya_restore_profile()))
+        MessageBoxW(hwnd, L"Windows не восстановила список клавиатур. Проверьте его в параметрах языка.",
+                    L"RЯ Switch", MB_ICONWARNING);
+}
+
 static void stop_auto(HWND hwnd) {
     g_enabled = FALSE;
+    disable_service(hwnd);
+    CheckDlgButton(hwnd, ID_TSF, BST_UNCHECKED);
+    EnableWindow(g_tsf, FALSE);
     CheckDlgButton(hwnd, ID_WEB, BST_UNCHECKED);
     EnableWindow(g_web, FALSE);
+    if (g_status) SetWindowTextW(g_status, L"");
     KillTimer(hwnd, AUTO_TIMER);
     rya_stop();
 }
@@ -33,6 +44,7 @@ static void toggle_auto(HWND hwnd) {
     } else if (rya_start() && SetTimer(hwnd, AUTO_TIMER, 32, NULL)) {
         g_enabled = TRUE;
         EnableWindow(g_web, TRUE);
+        EnableWindow(g_tsf, TRUE);
     } else {
         stop_auto(hwnd);
         CheckDlgButton(hwnd, ID_AUTO, BST_UNCHECKED);
@@ -105,10 +117,11 @@ static void layout(HWND hwnd) {
     GetClientRect(hwnd, &rc);
     int m = S(18), gap = S(12), col = (rc.right - 2*m - gap) / 2;
     int right = m + col + gap, top = m + S(24), button = S(34);
-    int by = rc.bottom - m - button - S(68), height = by - gap - top;
+    int by = rc.bottom - m - button - S(96), height = by - gap - top;
     int half = (col - gap) / 2;
     MoveWindow(g_auto, m, by + button + gap, rc.right - 2*m, S(24), TRUE);
-    MoveWindow(g_web, m, by + button + gap + S(28), rc.right - 2*m, S(24), TRUE);
+    MoveWindow(g_tsf, m, by + button + gap + S(28), rc.right - 2*m, S(24), TRUE);
+    MoveWindow(g_web, m, by + button + gap + S(56), rc.right - 2*m, S(24), TRUE);
     MoveWindow(g_source, m, m, half, S(22), TRUE);
     MoveWindow(g_result, right, m, half, S(22), TRUE);
     MoveWindow(g_mac, m + half, m, col - half, S(20), TRUE);
@@ -169,9 +182,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_auto = add(hwnd, L"BUTTON",
             L"Автопереключение RU ↔ EN в других приложениях после пробела",
             WS_TABSTOP | BS_AUTOCHECKBOX, ID_AUTO);
+        g_tsf = add(hwnd, L"BUTTON", L"Без расширений · с профилем ввода RЯ Switch в Windows (эксперимент)",
+            WS_TABSTOP | BS_AUTOCHECKBOX | WS_DISABLED, ID_TSF);
         g_web = add(hwnd, L"BUTTON", WEB_LABEL,
             WS_TABSTOP | BS_AUTOCHECKBOX | WS_DISABLED, ID_WEB);
-        if (!g_web || !g_auto || !g_input || !g_output || !g_source || !g_result || !g_to_ru || !g_to_en ||
+        if (!g_tsf || !g_web || !g_auto || !g_input || !g_output || !g_source || !g_result || !g_to_ru || !g_to_en ||
             !g_mac || !g_gb || !g_copy || !g_status) return -1;
         SendMessageW(g_input, EM_SETLIMITTEXT, MAX_UNITS - 1, 0);
         SendMessageW(g_output, EM_SETLIMITTEXT, MAX_UNITS - 1, 0);
@@ -192,7 +207,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETMINMAXINFO: {
         MINMAXINFO *size = (MINMAXINFO *)lp;
         size->ptMinTrackSize.x = S(680);
-        size->ptMinTrackSize.y = S(340);
+        size->ptMinTrackSize.y = S(368);
         return 0;
     }
     case WM_RYA_WEB_STATE:
@@ -211,7 +226,31 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (event != BN_CLICKED) return 0;
         if (id == ID_AUTO && (HWND)lp == g_auto) toggle_auto(hwnd);
-        if (id == ID_WEB && (HWND)lp == g_web && g_enabled) ++g_web_epoch;
+        if (id == ID_TSF && (HWND)lp == g_tsf && g_enabled) {
+            if (IsDlgButtonChecked(hwnd, ID_TSF) == BST_CHECKED) {
+                if (!g_test && rya_enable_profiles() != S_OK) {
+                    CheckDlgButton(hwnd, ID_TSF, BST_UNCHECKED);
+                    fail(hwnd, L"Нет доступа к профилям RЯ Switch. Установите службу из комплекта "
+                               L"Windows и проверьте наличие языков RU и EN.");
+                } else if (!SetPropW(hwnd, RYA_TSF_ENABLED, (HANDLE)++g_web_epoch)) {
+                    if (!g_test) rya_restore_profile();
+                    CheckDlgButton(hwnd, ID_TSF, BST_UNCHECKED);
+                    fail(hwnd, L"Не удалось разрешить исправления в службе ввода Windows.");
+                } else {
+                    CheckDlgButton(hwnd, ID_WEB, BST_UNCHECKED);
+                    EnableWindow(g_web, FALSE);
+                    SetWindowTextW(g_status, L"Win+Пробел → RЯ Switch");
+                }
+            } else {
+                disable_service(hwnd);
+                SetWindowTextW(g_status, L"");
+                EnableWindow(g_web, TRUE);
+            }
+        }
+        if (id == ID_WEB && (HWND)lp == g_web && g_enabled) {
+            ++g_web_epoch;
+            EnableWindow(g_tsf, IsDlgButtonChecked(hwnd, ID_WEB) != BST_CHECKED);
+        }
         if (id == ID_GB || id == ID_MAC) invalidate();
         if (id == ID_COPY) copy_edit(hwnd, g_output);
         if (id == ID_EN_RU || id == ID_RU_EN) {
@@ -259,7 +298,13 @@ static int self_test(void) {
     SendMessageW(g_web, BM_CLICK, 0, 0);
     LRESULT next = SendMessageW(window, WM_RYA_WEB_STATE, 0, 0);
     if (!next || next == epoch) return 10;
+    if (IsWindowEnabled(g_tsf) || GetPropW(window, RYA_TSF_ENABLED)) return 11;
+    SendMessageW(g_web, BM_CLICK, 0, 0);
+    SendMessageW(g_tsf, BM_CLICK, 0, 0);
+    if (!GetPropW(window, RYA_TSF_ENABLED) || IsWindowEnabled(g_web) ||
+        SendMessageW(window, WM_RYA_WEB_STATE, 0, 0)) return 12;
     SendMessageW(g_auto, BM_CLICK, 0, 0);
+    if (GetPropW(window, RYA_TSF_ENABLED) || IsWindowEnabled(g_tsf)) return 13;
     if (g_enabled || IsWindowEnabled(g_web) || IsDlgButtonChecked(window, ID_WEB) ||
         SendMessageW(window, WM_RYA_WEB_STATE, 0, 0)) return 7;
     if (!example(L"Ghbdtn? vbh!\r\n🙂", g_to_ru, L"Привет, мир!\r\n🙂") ||

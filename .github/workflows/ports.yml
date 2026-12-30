@@ -31,6 +31,7 @@ jobs:
           python ports/windows/build.py $out
           & "$out/check.exe"
           & "$out/test-words.exe"
+          & "$out/test-service.exe" "$out/rya-tsf.dll"
           & "$out/rya-browser.exe" --self-test
           node --check ports/windows/browser/worker.js
           node --check ports/windows/browser/content.js

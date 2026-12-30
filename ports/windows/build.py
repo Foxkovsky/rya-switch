@@ -60,12 +60,16 @@ def main():
         # WakeByAddress* imports only through the synchronization library.
         libs = ["librya.a", "-lkernel32", "-lntdll", "-luserenv", "-lws2_32", "-ldbghelp",
                 "-lbcrypt", "-ladvapi32", "-lsynchronization"]
+        run(cc, *flags, "-shared", HERE / "service.c", HERE / "profiles.c",
+            HERE / "edit.c", "rya.o", *libs,
+            "-luser32", "-lole32", "-loleaut32", "-luuid", "-lcomctl32", "-ladvapi32", "-o", out / "rya-tsf.dll")
         run(cc, *flags, PORTS / "check.c", *libs, "-o", out / "check.exe")
+        run(cc, *flags, "-municode", HERE / "test-service.c", "-lole32", "-luuid", "-o", out / "test-service.exe")
         run(cc, *flags, "-municode", HERE / "test-words.c", HERE / "spell.c", *libs,
             "-lole32", "-luuid", "-o", out / "test-words.exe")
         adapter = [HERE / "auto.c", HERE / "spell.c", *libs, "-luser32", "-lgdi32", "-lole32", "-luuid"]
         run(cc, *flags, "-municode", HERE / "test-fields.c", *adapter, "-o", out / "test-fields.exe")
-        run(cc, *flags, "-mwindows", "-municode", HERE / "main.c", "rya.o", *adapter,
+        run(cc, *flags, "-mwindows", "-municode", HERE / "main.c", HERE / "profiles.c", "rya.o", *adapter,
             "-o", out / "rya-switch.exe")
         run(cc, *flags, "-municode", HERE / "web.c", "rya.o", *adapter,
             "-o", out / "rya-browser.exe")

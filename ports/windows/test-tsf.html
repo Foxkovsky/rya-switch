@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>RЯ Switch · Windows TSF</title>
+<style>
+ body { margin: 1em auto; width: min(94%, 42em); font: 20px/1.35 "Segoe UI", sans-serif; }
+ h1 { font-size: 1.4em }
+ input { width: 100%; padding: .2em; font: inherit; box-sizing: border-box }
+ label { display: block; margin-top: .5em }
+ output { font-weight: bold }
+</style>
+<h1>Проверка смены фокуса · RЯ Switch</h1>
+В каждом поле введите <b>ghbdtn</b> и пробел. При указанном событии фокус уйдёт в последнее поле.
+<label>При выделении текста<input id="select" autocomplete="off"></label>
+<label>Сразу после появления пробела<input id="space" autocomplete="off"></label>
+<label>В начале композиции на готовом слове<input id="compose" autocomplete="off"></label>
+<label>При первом изменении слова<input id="replace" autocomplete="off"></label>
+<label>При завершении исправления<input id="end" autocomplete="off"></label>
+<label>Если редактор удаляет старое слово<input id="delete" autocomplete="off"></label>
+<label>Соседнее поле должно остаться пустым<input id="dest" autocomplete="off"></label>
+<output>Проверка ещё не началась</output>
+<script>
+ const dest = document.querySelector('#dest');
+ const result = document.querySelector('output');
+ const events = {select:'select',space:'input',compose:'compositionstart',replace:'input',end:'compositionend',delete:'input'};
+ let failed = false;
+ function report() {
+   if (dest.value !== '') failed = true;
+   result.textContent = failed ? 'Ошибка · в соседнем поле появился текст' : 'Соседнее поле пусто';
+ }
+ for (const [id, event] of Object.entries(events)) {
+   const src = document.getElementById(id);
+   src.addEventListener(event, () => {
+     if (src !== document.activeElement) return;
+     if (id === 'select' && src.selectionStart === src.selectionEnd) return;
+     if (id === 'space' && src.value !== 'ghbdtn ') return;
+     if (id === 'delete' && src.value !== '') return;
+     if (id === 'compose' && !src.value.endsWith(' ')) return;
+     if (['replace','end'].includes(id) && !src.value.startsWith('п')) return;
+     dest.focus();
+     requestAnimationFrame(report);
+   });
+ }
+ dest.addEventListener('input', report);
+</script>
+</html>
