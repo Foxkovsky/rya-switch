@@ -95,6 +95,7 @@ def exercise(k, cli, env):
     clear()
     k.type([43, 41, 59, 44, 57, 41, 28, 57, 65])
     check("Клавиша Б внутри слова", "работает ", "ru")
+    test["check_prose"](k, clear, check)
     clear()
     cli("put", "exceptions", "codex", "all")
     k.type(sample)
@@ -184,4 +185,4 @@ if __name__ == "__main__":
         check(args)
     else:
         with tempfile.TemporaryDirectory(prefix="layout-search-") as root:
-            desk["isolated"](Path(root), args.binary, True, script=__file__, timeout=90)
+            desk["isolated"](Path(root), args.binary, True, script=__file__, timeout=125)

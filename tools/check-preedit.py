@@ -35,9 +35,54 @@ class Client:
     typed = 3
     proxy = safe = boundary = True
     selected_all = False
+    fresh = True
+    hint = None
 
 
 class Composition(unittest.TestCase):
+    def test_only_script_markers_for_short_words(self):
+        classify = source["recent_scripts"]
+        self.assertEqual(classify("я работаю в codex "), "rre")
+        for phrase in ("я пишу a ", "мой выбор plan ", "я пишу class ", "тут план ", "я пишу x+y "):
+            self.assertEqual(classify(phrase)[-1], "x")
+        c = self.client
+        c.pending = "b"
+        c.hint = ("test", float("inf"), "rre")
+        self.request.return_value = ("и", "test")
+        c.applied = Mock()
+        self.assertTrue(c.compose(ord(" "), 0))
+        self.request.assert_called_once_with(c.app, "space", "b", "test", "rre")
+        self.assertEqual(c.commit_text.call_args.args[0].get_text(), "и ")
+        self.assertEqual(c.hint[2], "rer")
+        c.do_focus_out_id(c.path)
+        self.assertIsNone(c.hint)
+        self.assertLessEqual(engine.last_hint[4], source["time"].monotonic() + .5)
+        self.assertIsNone(engine.reconnected_hint)
+        engine.last_hint = None
+
+    def test_context_does_not_survive_timeout_reset_or_navigation(self):
+        c = self.client
+        for kind in ("timeout", "reset", "tab", "arrow", "shortcut"):
+            c.pending = "a"
+            c.hint = ("test", float("inf"), "rr")
+            if kind == "timeout":
+                c.expire()
+            elif kind == "reset":
+                c.do_reset()
+            else:
+                c.pending = ""
+                key = {"tab": source["I"].KEY_Tab, "arrow": source["I"].KEY_Left,
+                       "shortcut": ord("v")}[kind]
+                c.compose(key, source["I"].ModifierType.CONTROL_MASK if kind == "shortcut" else 0)
+            self.assertIsNone(c.hint, kind)
+            self.assertFalse(c.fresh, kind)
+
+    def test_punctuation_and_undo_shape(self):
+        self.assertEqual(source["WORD"].search("текст ЭотЭ?")[1], "ЭотЭ?")
+        self.assertIsNone(source["WORD"].search("текст «от»!"))
+        self.assertEqual(source["QUOTED"].search("текст «от»!")[1], "«от»!")
+        self.assertIsNone(source["QUOTED"].search("file.early«от»!"))
+
     def test_letter_keys_in_surrounding_text(self):
         for word in ("hf,jnftn", "lj;lm", "[kt,", "'nj", "vj;yj", "привет", "hello"):
             self.assertEqual(source["WORD"].search("x " + word)[1], word)

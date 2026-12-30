@@ -23,8 +23,15 @@ fn decision(cfg: &Config, example: Stimulus) -> Result<String, String> {
         .rsplit_once(char::is_whitespace)
         .map_or(prefix.as_str(), |(_, part)| part);
     let source = format!("{active}{typed}");
-    let (result, next) = actions::preview(cfg, &source, &layout, false);
-    let text = format!("{}{}", &prefix[..prefix.len() - active.len()], result);
+    let before = &prefix[..prefix.len() - active.len()];
+    let (result, next) = actions::preview_with_context(
+        cfg,
+        &source,
+        &layout,
+        false,
+        &actions::recent_scripts(before),
+    );
+    let text = format!("{before}{result}");
     Ok(serde_json::json!({"id":id,"text":text,"layout":next,"intervened":result!=source||layout!=next}).to_string())
 }
 

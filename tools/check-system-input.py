@@ -100,6 +100,42 @@ def session(stack, runtime, cinnamon):
     return shell, env
 
 
+def check_prose(k, clear, check, *, undo=False):
+    # Actual key positions on US and RU. Switch manually before "codex".
+    clear(1)
+    k.type([52, 65, 43, 41, 59, 44, 57, 41, 60, 65, 40, 65])
+    time.sleep(.35)
+    k.prepare(0)
+    k.type([54, 32, 40, 26, 53, 65, 56, 65])
+    check("Короткое слово после Codex", "я работаю в codex и ", "ru")
+    if undo:
+        k.type([30], [37, 64])
+        check("Отмена короткого слова", "я работаю в codex b ", "us")
+    clear(0)
+    k.type([44, 57, 65])
+    check("Начало фразы", "от ", "ru")
+    for keys, expected, original in [([48], '"от"', "ЭотЭ"), ([59, 59], "«от»!", "ББотЮЮ!")]:
+        clear(1)
+        k.type(keys, [50])
+        k.type([44, 57])
+        k.type([48] if len(keys) == 1 else [60, 60], [50])
+        if original.endswith("!"):
+            k.type([10], [50])
+        k.type([65])
+        check("Кавычки", expected + " ", "ru")
+        if undo:
+            k.type([30], [37, 64])
+            check("Отмена кавычек", original + " ", "ru")
+    clear(0)
+    k.type([33, 46, 38, 57, 65, 56, 65])
+    check("Английский текст", "plan b ", "us")
+    for keys, name in [([32, 33, 26, 57, 54, 32, 40, 26], "opencode"),
+                       ([40, 26, 26, 33, 39, 26, 26, 45], "deepseek")]:
+        clear(1)
+        k.type(keys + [65])
+        check("Название " + name, name + " ", "us")
+
+
 def check(args):
     runtime = desk["ensure_desktop"](args.workspace)
     mode = "wayland" if args.cinnamon else "x11"
@@ -179,8 +215,8 @@ def check(args):
             print(args.app, mode, "default" if args.default_im else "ibus", repr(actual), layout, flush=True)
             need((actual, layout) == (text, lang), "неточное исправление или раскладка")
 
-        def clean():
-            k.prepare(0)
+        def clean(group=0):
+            k.prepare(group)
             k.type([38], [37])
             k.type([22])
 
@@ -204,6 +240,7 @@ def check(args):
             verify("хлеб ", "ru", 2)
             k.type([30], [37, 64])
             verify("[kt, ", "us", 2)
+            check_prose(k, clean, lambda _, text, lang: verify(text, lang, 2), undo=True)
         else:
             k.type(SAMPLE)
             verify("привет ", "ru")

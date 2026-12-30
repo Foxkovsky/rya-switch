@@ -168,6 +168,8 @@ struct Request {
     op: String,
     word: String,
     session: String,
+    #[serde(default)]
+    recent: String,
 }
 
 // A direct toolkit client and its Wayland app ID can name the same program.
@@ -222,14 +224,47 @@ fn word_keys(word: &str) -> bool {
     (english && !russian) || (russian && !english && word.chars().all(char::is_alphabetic))
 }
 
-fn corrected(cfg: &Config, word: &str, active: &str, auto: bool) -> Option<(String, String)> {
-    if !(1..=64).contains(&word.chars().count()) || !word_keys(word) {
+fn corrected(
+    cfg: &Config,
+    word: &str,
+    active: &str,
+    op: &str,
+    recent: &str,
+) -> Option<(String, String)> {
+    if !(1..=64).contains(&word.chars().count())
+        || recent.len() > 3
+        || !recent.bytes().all(|c| matches!(c, b'r' | b'e' | b'x'))
+    {
+        return None;
+    }
+    let auto = op == "space";
+    // The frontend has already matched the exact prior edit, cursor, client
+    // and expiry for undo. Delimiters change neither the language nor the body.
+    if op == "undo"
+        && active == "RU"
+        && let Some(original) = actions::paired_quotes(word, true)
+    {
+        return (original.chars().count() <= 64).then(|| (original, active.into()));
+    }
+    if auto
+        && active == "RU"
+        && cfg.enabled("auto")
+        && cfg.get("layout-en") == "us"
+        && cfg
+            .rule(word.trim_end_matches(['!', '?', '.', ',', ':', ';']))
+            .is_none()
+        && let Some(quoted) = actions::paired_quotes(word, false)
+    {
+        return Some((quoted, active.into()));
+    }
+    if !word_keys(word) {
         return None;
     }
     // A command next to punctuation must not turn a filename or a literal
     // comma into an arbitrary sequence of letters. Require a word or rule.
     let has_symbols = !word.chars().all(char::is_alphabetic);
-    let (replacement, next) = actions::preview(cfg, word, active, !auto && !has_symbols);
+    let (replacement, next) =
+        actions::preview_with_context(cfg, word, active, !auto && !has_symbols, recent);
     // Punctuation must actually map to letters. A filename, trailing
     // separator or a partial match is not a request to edit the document.
     // Undo of an exact previous replacement can restore punctuation keys.
@@ -270,15 +305,18 @@ fn decide(
     if r.op == "begin" {
         return Some((active.into(), session.into()));
     }
-    // System input only changes the layout of a single word. Never expand a
+    // System input only changes a single word or its paired delimiters. Never expand a
     // template, paste anything or run a command in an arbitrary application.
     for key in ["expand", "caps-lock", "double-caps", "double-space"] {
         cfg.options.insert(key.into(), "false".into());
     }
-    let (replacement, next) = corrected(&cfg, &r.word, active, auto)?;
+    let (replacement, next) = corrected(&cfg, &r.word, active, &r.op, &r.recent)?;
     if !allowed(&Config::load().ok()?, &r.app, auto) || ipc::send("system-state").ok()? != snapshot
     {
         return None;
+    }
+    if active == next {
+        return Some((replacement, session.to_string()));
     }
     // Cinnamon replaces its IBus engine on a layout change. A switch
     // between DeleteSurroundingText and CommitText can drop the latter.
@@ -301,6 +339,30 @@ fn decide(
 mod tests {
     use super::*;
     #[test]
+    fn short_words_and_reversible_quotes() {
+        let cfg = Config::default();
+        let auto = |w: &str, l: &str, hint: &str| corrected(&cfg, w, l, "space", hint);
+        for (src, dst) in [("щзутсщву", "opencode"), ("вуузыуул", "deepseek")] {
+            assert_eq!(auto(src, "RU", ""), Some((dst.into(), "EN".into())));
+            assert_eq!(auto(dst, "EN", ""), None);
+            assert_eq!(auto(&format!("{src}x"), "RU", ""), None);
+        }
+        assert_eq!(auto("b", "EN", "rre"), Some(("и".into(), "RU".into())));
+        assert_eq!(auto("jn", "EN", ""), Some(("от".into(), "RU".into())));
+        for hint in ["", "e", "x", "ree", "r!r", "rrrr", "β"] {
+            assert_eq!(auto("b", "EN", hint), None);
+        }
+        for (src, dst) in [("ЭотЭ", "\"от\""), ("ББсловоЮЮ,", "«слово»,")] {
+            assert_eq!(auto(src, "RU", ""), Some((dst.into(), "RU".into())));
+            assert_eq!(
+                corrected(&cfg, dst, "RU", "undo", ""),
+                Some((src.into(), "RU".into()))
+            );
+            assert_eq!(auto(dst, "RU", ""), None);
+            assert_eq!(auto(src, "EN", ""), None);
+        }
+    }
+    #[test]
     fn ibus_accepts_russian_letter_keys_and_undo_but_preserves_structured_input() {
         let cfg = Config::default();
         for (src, dst) in [
@@ -312,12 +374,12 @@ mod tests {
             ("crf;b", "скажи"),
         ] {
             assert_eq!(
-                corrected(&cfg, src, "EN", true),
+                corrected(&cfg, src, "EN", "space", ""),
                 Some((dst.into(), "RU".into())),
                 "{src}"
             );
             assert_eq!(
-                corrected(&cfg, dst, "RU", false),
+                corrected(&cfg, dst, "RU", "undo", ""),
                 Some((src.into(), "EN".into())),
                 "{dst}"
             );
@@ -338,7 +400,7 @@ mod tests {
             "don't",
             "сфе",
         ] {
-            assert_eq!(corrected(&cfg, value, "EN", true), None, "{value}");
+            assert_eq!(corrected(&cfg, value, "EN", "space", ""), None, "{value}");
         }
     }
 
@@ -346,10 +408,10 @@ mod tests {
     fn manual_command_does_not_convert_file_names_or_trailing_separators() {
         let cfg = Config::default();
         for input in ["file.ghbdtn", "ghbdtn,", "ghbdtn.com", "hello,"] {
-            assert!(corrected(&cfg, input, "EN", false).is_none());
+            assert!(corrected(&cfg, input, "EN", "manual", "").is_none());
         }
         assert_eq!(
-            corrected(&cfg, "hf,jnftn", "EN", false).unwrap().0,
+            corrected(&cfg, "hf,jnftn", "EN", "manual", "").unwrap().0,
             "работает"
         );
     }

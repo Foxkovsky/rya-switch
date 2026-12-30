@@ -139,7 +139,73 @@ pub fn expansion(cfg: &Config, part: &str, layout: &str) -> bool {
             .is_some())
 }
 
-fn token(cfg: &Config, part: &str, layout: &mut &'static str) -> String {
+// A tiny script hint, never a copy of the preceding words. The IBus front end
+// uses the same three markers when the client offers only preedit.
+pub(crate) fn recent_scripts(prefix: &str) -> String {
+    let mut recent = String::new();
+    for token in prefix.split_whitespace().rev().take(3) {
+        let word = token.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+        recent.insert(
+            0,
+            if matches!(
+                word.to_lowercase().as_str(),
+                "class"
+                    | "const"
+                    | "return"
+                    | "print"
+                    | "план"
+                    | "вариант"
+                    | "буква"
+                    | "клавиша"
+                    | "переменная"
+                    | "витамин"
+            ) {
+                'x'
+            } else if !word.is_empty() && word.chars().all(russian) {
+                'r'
+            } else if word.len() >= 5 && word.bytes().all(|c| c.is_ascii_alphabetic()) {
+                'e'
+            } else {
+                'x'
+            },
+        );
+    }
+    recent
+}
+
+fn russian(c: char) -> bool {
+    matches!(c, 'А'..='я' | 'ё' | 'Ё')
+}
+
+fn short_russian(word: &str, recent: &str) -> bool {
+    // One Latin product name inside Russian prose is common. A lone 'b'
+    // is also a valid English letter, so require two Russian words.
+    match word {
+        "b" => recent.ends_with("rr") || recent == "rre",
+        "jn" => recent.is_empty() || recent.ends_with('r') || recent == "rre",
+        _ => false,
+    }
+}
+
+/// Reversible delimiters around a single Russian word. Keep the inner text
+/// and any sentence punctuation verbatim, without a keyboard layout change.
+pub(crate) fn paired_quotes(part: &str, undo: bool) -> Option<String> {
+    let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+    for (a, b, c, d) in [("Э", "Э", "\"", "\""), ("ББ", "ЮЮ", "«", "»")] {
+        let (open, close, left, right) = if undo { (c, d, a, b) } else { (a, b, c, d) };
+        if let Some(inner) = word.strip_prefix(open).and_then(|s| s.strip_suffix(close))
+            && inner.chars().all(russian)
+            && inner.chars().any(char::is_lowercase)
+            && inner.chars().skip(1).all(char::is_lowercase)
+            && !inner.chars().all(|c| matches!(c, 'э' | 'Э'))
+        {
+            return Some(format!("{left}{inner}{right}{}", &part[word.len()..]));
+        }
+    }
+    None
+}
+
+fn token(cfg: &Config, part: &str, layout: &mut &'static str, recent: &str) -> String {
     let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
     let suffix = &part[word.len()..];
     let source = direction(word, layout);
@@ -175,6 +241,17 @@ fn token(cfg: &Config, part: &str, layout: &mut &'static str) -> String {
         }
     }
     if cfg.enabled("auto") {
+        if rule.is_none() {
+            if cfg.get("layout-en") == "us"
+                && let Some(quoted) = paired_quotes(part, false)
+            {
+                return quoted;
+            }
+            if short_russian(word, recent) {
+                *layout = "RU";
+                return converted + suffix;
+            }
+        }
         if rule.is_none()
             && let Some(full) = candidate
         {
@@ -194,6 +271,16 @@ fn token(cfg: &Config, part: &str, layout: &mut &'static str) -> String {
 
 /// Return the text and simulated next layout. The caller handles pause and application exclusions.
 pub fn preview(cfg: &Config, input: &str, layout: &str, force: bool) -> (String, String) {
+    preview_with_context(cfg, input, layout, force, "")
+}
+
+pub(crate) fn preview_with_context(
+    cfg: &Config,
+    input: &str,
+    layout: &str,
+    force: bool,
+    recent: &str,
+) -> (String, String) {
     let mut next = if layout == "RU" { "RU" } else { "EN" };
     if force {
         let source = direction(input, next);
@@ -210,7 +297,18 @@ pub fn preview(cfg: &Config, input: &str, layout: &str, force: bool) -> (String,
         let spaces = tail.trim_start();
         let separator = &tail[..tail.len() - spaces.len()];
         if !part.is_empty() {
-            result.push_str(&token(cfg, part, &mut next));
+            let context;
+            let hint = if !result.is_empty()
+                && matches!(
+                    part.trim_end_matches(['!', '?', '.', ',', ':', ';']),
+                    "b" | "jn"
+                ) {
+                context = format!("{recent}{}", recent_scripts(&result));
+                &context[context.len().saturating_sub(3)..]
+            } else {
+                recent
+            };
+            result.push_str(&token(cfg, part, &mut next, hint));
         }
         if separator == "  " && cfg.enabled("double-space") && part.ends_with(char::is_alphabetic) {
             result.push_str(", ");
@@ -391,6 +489,91 @@ mod tests {
 #[cfg(test)]
 mod short_input {
     use super::*;
+    #[test]
+    fn short_russian_words_need_a_safe_context() {
+        let mut cfg = Config::default();
+        for (src, dst) in [
+            ("я работаю в codex b ", "я работаю в codex и "),
+            ("пишу по русски b ", "пишу по русски и "),
+            ("jn этого", "от этого"),
+            ("мне грустно jn этого", "мне грустно от этого"),
+        ] {
+            assert_eq!(preview(&cfg, src, "EN", false), (dst.into(), "RU".into()));
+        }
+        for src in [
+            "b",
+            "B",
+            "plan b",
+            "я выбрал plan b",
+            "это план b",
+            "тут команда git b",
+            "я пишу class b",
+            "a + b",
+            "я пишу a b",
+            "я пишу x + b",
+            "я пишу hello world b",
+            "class jn",
+            "JN",
+            "git b",
+            "файл.jn",
+            "jn_1",
+        ] {
+            assert_eq!(
+                preview(&cfg, src, "EN", false),
+                (src.into(), "EN".into()),
+                "{src}"
+            );
+        }
+        cfg.lists
+            .entry("rules".into())
+            .or_default()
+            .insert("b".into(), "keep".into());
+        assert_eq!(
+            preview(&cfg, "я работаю в codex b", "EN", false).0,
+            "я работаю в codex b"
+        );
+        cfg.options.insert("auto".into(), "false".into());
+        assert_eq!(preview(&cfg, "jn", "EN", false).0, "jn");
+    }
+
+    #[test]
+    fn paired_quotes_keep_layout_and_sentence_punctuation() {
+        let mut cfg = Config::default();
+        for (src, dst) in [
+            ("ЭотЭ", "\"от\""),
+            ("ББсловоЮЮ,", "«слово»,"),
+            ("ЭПриветЭ!", "\"Привет\"!"),
+            ("ЭиЭ ", "\"и\" "),
+        ] {
+            assert_eq!(preview(&cfg, src, "RU", false), (dst.into(), "RU".into()));
+        }
+        for src in [
+            "Э",
+            "ЭЭ",
+            "Эхо",
+            "ЭТОЭ",
+            "Эстония",
+            "ЭэЭ",
+            "эотэ",
+            "БЮ",
+            "ББЮЮ",
+            "ББотЮ",
+            "ЭотЭто",
+            "Эмой.файлЭ",
+            "путь/ЭотЭ",
+            "Эот_доЭ",
+        ] {
+            assert_eq!(preview(&cfg, src, "RU", false).0, src, "{src}");
+        }
+        cfg.lists
+            .entry("rules".into())
+            .or_default()
+            .insert("ЭотЭ".into(), "keep".into());
+        assert_eq!(preview(&cfg, "ЭотЭ", "RU", false).0, "ЭотЭ");
+        cfg.options.insert("auto".into(), "false".into());
+        assert_eq!(preview(&cfg, "ЭсловоЭ", "RU", false).0, "ЭсловоЭ");
+    }
+
     #[test]
     fn short_ambiguous_shape_stays_manual() {
         let cfg = Config::default();

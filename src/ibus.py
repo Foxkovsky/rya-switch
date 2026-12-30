@@ -19,7 +19,9 @@ PRIVATE = I.InputHints.PRIVATE | I.InputHints.HIDDEN_TEXT | I.InputHints.NO_SPEL
 LETTER_KEYS = "`~[]{};:'\",.<>"
 KEY_CLASS = "[A-Za-zА-Яа-яЁё" + re.escape(LETTER_KEYS) + "]"
 WORD_KEY = re.compile(KEY_CLASS)
-WORD = re.compile(r"(?:^|\s)(" + KEY_CLASS + r"{1,64})\Z")
+WORD = re.compile(r"(?:^|\s)(" + KEY_CLASS + r"{1,64}[!?]*)\Z")
+# Guillemets can only be the result of our previous edit, never a trigger.
+QUOTED = re.compile(r"(?:^|\s)(«[А-Яа-яЁё]+»[.,:;!?]*)\Z")
 CTRL_ALT = I.ModifierType.CONTROL_MASK | I.ModifierType.MOD1_MASK
 MODIFIERS = CTRL_ALT | I.ModifierType.SHIFT_MASK | I.ModifierType.MOD5_MASK | I.ModifierType.SUPER_MASK | I.ModifierType.MOD4_MASK
 EXCLUDED = {"layout-switcher", "gnome-terminal-server", "x-terminal-emulator", "tilix",
@@ -70,9 +72,25 @@ def current():
     return desc.get_name() if desc else ""
 
 
-def request(app, op, word, session):
+def script(word):
+    word = word.rstrip("!?,.:;")
+    if word.lower() in {"class", "const", "return", "print", "план", "вариант",
+                        "буква", "клавиша", "переменная", "витамин"}:
+        return "x"
+    if re.fullmatch("[А-Яа-яЁё]+", word):
+        return "r"
+    return "e" if re.fullmatch("[A-Za-z]{5,}", word) else "x"
+
+
+def recent_scripts(prefix):
+    # Never pass surrounding text to the worker. Only classify the last
+    # three tokens locally, with the same markers as actions::recent_scripts.
+    return "".join(script(w) for w in prefix.split()[-3:])
+
+
+def request(app, op, word, session, recent=""):
     # stdin/stdout are ends of a private socketpair, not a terminal or a log.
-    packet = dict(app=app, op=op, word=word, session=session)
+    packet = dict(app=app, op=op, word=word, session=session, recent=recent)
     print(json.dumps(packet), flush=True)
     if not select.select([sys.stdin], [], [], 0.35)[0]:
         LOOP.quit()  # a late response must never be applied to a later word
@@ -97,6 +115,10 @@ class Engine(I.Engine):
     # string, only a one-use match for the same client, context and position.
     last_edit = None
     reconnected = None
+    # Preedit clients have no reliable surrounding text. Retain at most
+    # three script markers, scoped to this focus, epoch and keyboard switch.
+    hint = last_hint = reconnected_hint = None
+    fresh = True
     pending = ""
     session = ""
     timer = 0
@@ -125,6 +147,8 @@ class Engine(I.Engine):
             GLib.source_remove(self.timer)
             self.timer = 0
         self.pending = self.session = ""
+        self.hint = None
+        self.fresh = False
 
     def finish_word(self, word):
         self.forget()
@@ -165,6 +189,8 @@ class Engine(I.Engine):
         # The client sees the pending word, and owns selection replacement.
         char = I.keyval_to_unicode(key)
         letter = not mods & ~I.ModifierType.SHIFT_MASK and WORD_KEY.fullmatch(char)
+        if not mods & ~I.ModifierType.SHIFT_MASK and char in ("!", "?") and self.pending.startswith(("Э", "ББ")):
+            letter = True
         delimiter = not mods and key in (I.KEY_space, I.KEY_Tab, I.KEY_Return, I.KEY_KP_Enter)
         prior_selection = self.selected_all
         self.selected_all = mods == I.ModifierType.CONTROL_MASK and key in (I.KEY_a, I.KEY_Cyrillic_ef)
@@ -174,6 +200,9 @@ class Engine(I.Engine):
             # Ctrl+A starts a fresh document.
             if mods == I.ModifierType.CONTROL_MASK and key in (I.KEY_s, I.KEY_Cyrillic_yeru):
                 return False
+            if not delimiter or key != I.KEY_space:
+                self.hint = None
+                self.fresh = prior_selection and not mods and key in (I.KEY_BackSpace, I.KEY_Delete)
             # A timeout, filename, URL or the tail of a long word must not
             # turn the following letters into an independent candidate.
             self.boundary = delimiter or (prior_selection and not mods and
@@ -193,9 +222,13 @@ class Engine(I.Engine):
             if not self.pending:
                 start = request(self.app, "begin", "", "")
                 if not start or not self.focused():
+                    self.hint = None
+                    self.fresh = False
                     self.boundary = False
                     return False
                 self.session = start[1]
+                if self.hint and (self.hint[0] != self.session or time.monotonic() > self.hint[1]):
+                    self.hint = None
             self.pending += char
         elif not mods and key == I.KEY_BackSpace:
             self.pending = self.pending[:-1]
@@ -206,10 +239,18 @@ class Engine(I.Engine):
                 mods == CTRL_ALT and key in (I.KEY_j, I.KEY_Cyrillic_o)):
             word = self.pending
             manual = mods == CTRL_ALT
-            result = request(self.app, "manual" if manual else "space", word, self.session)
+            recent = self.hint[2] if self.hint else ("" if self.fresh else "x")
+            result = request(self.app, "manual" if manual else "space", word, self.session,
+                             recent if not manual and word in ("b", "jn") else "")
             if self.focused():
                 self.boundary = not manual
-                self.finish_word((result[0] if result else word) + ("" if manual else " "))
+                output = result[0] if result else word
+                session = self.session
+                self.finish_word(output + ("" if manual else " "))
+                if not manual:
+                    self.hint = (session, time.monotonic() + 15, (recent + script(output))[-3:])
+                    if self.proxy:
+                        Engine.last_hint = (self.path, self.app, self.window, self.hint, time.monotonic() + 5)
                 if result:
                     self.applied()
                 return not manual or result is not None
@@ -218,6 +259,7 @@ class Engine(I.Engine):
             return False
         else:
             self.boundary = delimiter
+            self.hint = None
             self.finish_word(self.pending)
             return False
         if self.timer:
@@ -237,6 +279,8 @@ class Engine(I.Engine):
         # Keep only the length until the next boundary in that same context.
         keep_length = not self.composing() and self.app in ("firefox", "firefox-bin")
         typed = self.typed
+        if self.hint:
+            Engine.last_hint = None
         self.clear()
         if keep_length:
             self.typed = typed
@@ -256,6 +300,9 @@ class Engine(I.Engine):
         self.clear()
 
     def do_focus_in_id(self, path, client):
+        # A normal focus change invalidates any tentative handoff. Only a
+        # confirmed XKB transition below can arm it for a new instance.
+        Engine.last_hint = None
         self.clear()
         self.boundary = True
         self.selected_all = False
@@ -273,9 +320,15 @@ class Engine(I.Engine):
         if client == "fake" or self.app.lower() in EXCLUDED or self.app.lower().startswith("pinentry-"):
             self.app = ""
         self.do_reset()
+        self.fresh = True
 
     def do_focus_out_id(self, path):
         if path == self.path:
+            # Cinnamon may send FocusOut just before GlobalEngineChanged.
+            # Allow that pair briefly, never a later change in another field.
+            hint = Engine.last_hint
+            if hint and hint[:3] == (path, self.app, self.window):
+                Engine.last_hint = (*hint[:4], min(hint[4], time.monotonic() + .5))
             self.do_disable()
 
     def do_set_capabilities(self, caps):
@@ -293,6 +346,7 @@ class Engine(I.Engine):
         self.safe = safe
         if not self.safe:
             Engine.last_edit = Engine.reconnected = None
+            Engine.last_hint = Engine.reconnected_hint = None
         self.clear()
         self.request_context()
 
@@ -308,6 +362,10 @@ class Engine(I.Engine):
             return False
         saved = Engine.reconnected
         Engine.last_edit = Engine.reconnected = None
+        hint = Engine.reconnected_hint
+        Engine.last_hint = Engine.reconnected_hint = None
+        if self.proxy and not self.pending and hint and hint[:3] == (self.path, self.app, self.window):
+            self.hint = hint[3]
         # A Wayland text-input proxy may advertise surrounding text even
         # when the actual editor provides a stale or synthetic document.
         # In that case compose only the current word, never delete text.
@@ -330,9 +388,10 @@ class Engine(I.Engine):
             # Only a count, never a stream of typed characters. Editing,
             # paste, shortcuts and navigation break the run.
             self.undo = None
+            char = I.keyval_to_unicode(key)
             self.typed = min(65, self.typed + 1) if (
                 not mods & ~I.ModifierType.SHIFT_MASK and
-                WORD_KEY.fullmatch(I.keyval_to_unicode(key))) else 0
+                (WORD_KEY.fullmatch(char) or (self.typed and char in ("!", "?")))) else 0
             return False
         typed, previous = self.typed, self.undo
         if op == "undo" and not previous and saved and saved[:2] == (self.path, self.app):
@@ -355,6 +414,8 @@ class Engine(I.Engine):
         prefix = value[max(0, pos - 66):pos]
         tail = " " if op == "undo" and prefix.endswith(" ") else ""
         match = WORD.search(prefix.removesuffix(tail))
+        if op == "undo" and not match:
+            match = QUOTED.search(prefix.removesuffix(tail))
         if not match:
             return False
         word = match[1]
@@ -367,7 +428,8 @@ class Engine(I.Engine):
             session = previous[3]
         if BUS.current_input_context() != self.path:
             return False
-        result = request(self.app, op, word, session)
+        recent = recent_scripts(prefix[:match.start(1)]) if op == "space" and word in ("b", "jn") else ""
+        result = request(self.app, op, word, session, recent)
         if not result:
             return False
         replacement, epoch = result
@@ -507,6 +569,10 @@ def main():
             if edit and time.monotonic() <= edit[2][2] - 7 and edit[0] == bus.current_input_context():
                 Engine.reconnected = edit
             Engine.last_edit = None
+            hint = Engine.last_hint
+            if hint and hint[0] == bus.current_input_context() and time.monotonic() <= hint[4]:
+                Engine.reconnected_hint = hint
+            Engine.last_hint = None
             bus.set_global_engine_async(NAME, 1800, None, selected, None)
         else:
             release()

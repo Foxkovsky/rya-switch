@@ -144,8 +144,18 @@ pub(super) fn accepts(input: &str, mapped: &str, source: &str) -> bool {
         // original *without* its separator must still be protected. Hunspell's
         // uppercase lookup covers lower-case forms, names and abbreviations.
         let original = input.trim_end_matches(['.', ',', ':', ';']);
-        !from.accepts(original) && !from.accepts(&original.to_uppercase()) && to.accepts(mapped)
+        !from.accepts(original)
+            && !from.accepts(&original.to_uppercase())
+            && (to.accepts(mapped) || (!english && product_name(mapped)))
     })
+}
+
+// Product names missing from the installed en_US dictionary. Recognise
+// exact spellings only, retaining the user's case and the source-word veto.
+fn product_name(word: &str) -> bool {
+    ["opencode", "deepseek"]
+        .iter()
+        .any(|name| word.eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]
