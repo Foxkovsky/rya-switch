@@ -135,6 +135,9 @@ impl Desktop {
                     );
                     "ok".to_owned()
                 }
+                "system-state" => {
+                    crate::system_input::state(self.paused || self.quitting, self.epoch)
+                }
                 "bridge-state" => crate::bridge::state(self.paused || self.quitting, self.epoch),
                 "enabled" => ipc::enabled(self.paused || self.quitting, self.epoch),
                 "headless" => {

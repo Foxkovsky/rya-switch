@@ -308,6 +308,12 @@ pub(crate) fn activation_notice() -> Option<&'static str> {
     })
 }
 
+pub(crate) fn has_pair() -> bool {
+    SOURCES
+        .get()
+        .is_some_and(|s| s.ru.is_some() && s.en.is_some())
+}
+
 pub fn language() -> Option<&'static str> {
     SOURCES.get()?.current
 }

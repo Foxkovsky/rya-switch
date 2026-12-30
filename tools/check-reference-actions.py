@@ -83,7 +83,15 @@ def exercise(view, key, group):
     cli("set", "auto", "false")
     for short, initial in (("тст", "ru"), ("ncn", "us")):
         if initial == "us":
+            # A07 protects the word under the cursor on a manual switch.
+            # Finish it using an actual key before starting the next C04
+            # sample. set_text() alone would silently retain that context.
+            check("C04 before switch", "тст")
             key("q")
+            group("us")
+            key("space")
+            check("A07 after switch", "тст ")
+            print("A07 Ctrl+Q сохранил прежнее сокращение и один пробел", flush=True)
         group(initial)
         for boundary, tail in (("space", " "), ("Return", "\n"), ("Tab", "\t"), ("e", "")):
             fill(short)

@@ -48,6 +48,10 @@ class Engine(I.Engine):
     typed = 0
     protected = False
     undo = None
+    # Cinnamon replaces the whole engine on a layout change. Keep no input
+    # string, only a one-use match for the same client, context and position.
+    last_edit = None
+    reconnected = None
     pending = ""
     session = ""
     timer = 0
@@ -63,6 +67,19 @@ class Engine(I.Engine):
         self.update_preedit_text(I.Text.new_from_string(""), 0, False)
         if word:
             self.commit_text(I.Text.new_from_string(word))
+
+    def applied(self):
+        # Let the current ProcessKeyEvent reply reach the bus before the
+        # compositor can replace our engine while handling a layout change.
+        path = self.path
+
+        def notify():
+            if path and self.path == path and BUS.current_input_context() == path:
+                BUS.get_connection().flush_sync(None)
+                print("applied", flush=True)
+            return False
+
+        GLib.idle_add(notify)
 
     def expire(self):
         self.timer = 0
@@ -98,6 +115,8 @@ class Engine(I.Engine):
                 result = request(self.app, "space", word, self.session)
                 if BUS.current_input_context() == self.path:
                     self.finish_word((result[0] if result else word) + " ")
+                    if result:
+                        self.applied()
                     return True
             self.forget()
             return False
@@ -151,6 +170,8 @@ class Engine(I.Engine):
     def do_set_content_type(self, purpose, hints):
         self.protected = purpose in (I.InputPurpose.PASSWORD, I.InputPurpose.PIN)
         self.safe = purpose == I.InputPurpose.FREE_FORM and not hints & PRIVATE
+        if not self.safe:
+            Engine.last_edit = Engine.reconnected = None
         self.clear()
 
     def do_process_key_event(self, key, code, state):
@@ -163,6 +184,8 @@ class Engine(I.Engine):
         if key in (I.KEY_Control_L, I.KEY_Control_R, I.KEY_Alt_L, I.KEY_Alt_R,
                    I.KEY_Shift_L, I.KEY_Shift_R):
             return False
+        saved = Engine.reconnected
+        Engine.last_edit = Engine.reconnected = None
         if not self.caps & I.Capabilite.SURROUNDING_TEXT:
             if self.caps & I.Capabilite.PREEDIT_TEXT and self.app.lower() in (
                     "chromium", "chrome", "google-chrome", "codex", "electron", "brave-browser"):
@@ -188,6 +211,8 @@ class Engine(I.Engine):
                 I.keyval_to_unicode(key).isalpha()) else 0
             return False
         typed, previous = self.typed, self.undo
+        if op == "undo" and not previous and saved and saved[:2] == (self.path, self.app):
+            previous = saved[2]
         self.clear()
         try:
             return self.replace(op, typed, previous)
@@ -230,10 +255,12 @@ class Engine(I.Engine):
         count = len(word) + len(tail)
         self.delete_surrounding_text(-count, count)
         self.commit_text(I.Text.new_from_string(new))
+        self.applied()
         if op != "undo":
             end = pos - count + len(new)
             sent = (value[max(0, end - 66):pos-count] + new)[-66:]
             self.undo = (end, hash(sent), time.monotonic() + 8, epoch)
+            Engine.last_edit = (self.path, self.app, self.undo)
         return True
 
 
@@ -345,6 +372,10 @@ def main():
         if (name == "xkb:us::eng" and layout and active and active != layout
                 and current() == name):
             layout = active
+            edit = Engine.last_edit
+            if edit and time.monotonic() <= edit[2][2] - 7 and edit[0] == bus.current_input_context():
+                Engine.reconnected = edit
+            Engine.last_edit = None
             bus.set_global_engine_async(NAME, 1800, None, selected, None)
         else:
             release()

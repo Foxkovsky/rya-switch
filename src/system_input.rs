@@ -95,6 +95,17 @@ impl Drop for SystemInput {
     }
 }
 
+pub(crate) fn state(paused: bool, epoch: u64) -> String {
+    if !paused
+        && (crate::editor::diagnostic_x11().is_some_and(|(_, pair)| pair)
+            || crate::cinnamon::has_pair())
+    {
+        crate::bridge::state(false, epoch)
+    } else {
+        "off".into()
+    }
+}
+
 fn launch(state: Arc<AtomicU8>) -> std::io::Result<(Child, UnixStream)> {
     let (parent, python) = UnixStream::pair()?;
     let mut pipe = BufReader::new(parent.try_clone()?);
@@ -107,6 +118,7 @@ fn launch(state: Arc<AtomicU8>) -> std::io::Result<(Child, UnixStream)> {
     let thread = std::thread::Builder::new()
         .name("ibus".into())
         .spawn(move || {
+            let mut pending: Option<(String, &str, Instant)> = None;
             loop {
                 let mut line = String::new();
                 if pipe.by_ref().take(4097).read_line(&mut line).is_err()
@@ -123,7 +135,19 @@ fn launch(state: Arc<AtomicU8>) -> std::io::Result<(Child, UnixStream)> {
                     state.store(ACTIVE, Ordering::Release);
                     continue;
                 }
-                let result = serde_json::from_str::<Request>(&line).ok().and_then(decide);
+                if line == "applied\n" {
+                    if let Some((command, event, when)) = pending.take()
+                        && when.elapsed() < Duration::from_millis(300)
+                        && ipc::send(&command).is_ok_and(|s| s == "ok")
+                    {
+                        ipc::event(event);
+                    }
+                    continue;
+                }
+                pending = None;
+                let result = serde_json::from_str::<Request>(&line)
+                    .ok()
+                    .and_then(|r| decide(r, &mut pending));
                 if writeln!(pipe.get_mut(), "{}", serde_json::json!(result)).is_err() {
                     break;
                 }
@@ -171,7 +195,10 @@ fn allowed(cfg: &Config, app: &str, auto: bool) -> bool {
     })
 }
 
-fn decide(r: Request) -> Option<(String, String)> {
+fn decide(
+    r: Request,
+    pending: &mut Option<(String, &'static str, Instant)>,
+) -> Option<(String, String)> {
     let mut cfg = Config::load().ok()?;
     let auto = matches!(r.op.as_str(), "space" | "begin");
     if !allowed(&cfg, &r.app, auto)
@@ -184,7 +211,7 @@ fn decide(r: Request) -> Option<(String, String)> {
     {
         return None;
     }
-    let snapshot = ipc::send("bridge-state").ok()?;
+    let snapshot = ipc::send("system-state").ok()?;
     let (active, session) = snapshot.split_once(' ')?;
     if !matches!(active, "RU" | "EN")
         || !session.starts_with("on ")
@@ -206,17 +233,24 @@ fn decide(r: Request) -> Option<(String, String)> {
         || !matches!(next.as_str(), "RU" | "EN")
         || actions::preview(&cfg, &replacement, &next, true).0 != r.word
         || !allowed(&Config::load().ok()?, &r.app, auto)
-        || ipc::send(&format!("layout {active} {next} {session}")).ok()? != "ok"
+        || ipc::send("system-state").ok()? != snapshot
     {
         return None;
     }
-    ipc::event(if auto {
-        "auto"
-    } else if r.op == "undo" {
-        "undo"
-    } else {
-        "convert"
-    });
+    // Cinnamon replaces its IBus engine on a layout change. A switch
+    // between DeleteSurroundingText and CommitText can drop the latter.
+    // Wait for the focused client transaction to be flushed first.
+    *pending = Some((
+        format!("layout {active} {next} {session}"),
+        if auto {
+            "auto"
+        } else if r.op == "undo" {
+            "undo"
+        } else {
+            "convert"
+        },
+        Instant::now(),
+    ));
     Some((replacement, session.to_string()))
 }
 

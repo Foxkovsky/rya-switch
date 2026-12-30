@@ -145,8 +145,10 @@ pub fn send(cmd: &str) -> io::Result<String> {
     if cmd.len() > 8192 {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let budget = if matches!(cmd, "enabled" | "bridge-state" | "toggle-pause")
-        || cmd.starts_with("layout ")
+    let budget = if matches!(
+        cmd,
+        "enabled" | "bridge-state" | "system-state" | "toggle-pause"
+    ) || cmd.starts_with("layout ")
         || cmd.starts_with("history-memory ")
         || cmd.starts_with("shared-layout ")
         || cmd.starts_with("find ")
@@ -241,6 +243,7 @@ pub fn headless() -> Result<(), String> {
         };
         let reply = match cmd.as_str() {
             _ if cmd.starts_with("history-memory ") => crate::records::history_memory(&cmd, paused),
+            "system-state" => crate::system_input::state(paused, epoch),
             "bridge-state" => crate::bridge::state(paused, epoch),
             "enabled" => enabled(paused, epoch),
             _ if cmd.starts_with("layout ") => layout(&cmd, paused, epoch),
