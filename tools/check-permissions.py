@@ -6,6 +6,7 @@ import argparse
 import importlib.util
 import os
 from pathlib import Path
+import runpy
 import select
 import subprocess as sp
 import sys
@@ -172,7 +173,44 @@ def check_switch(env, policy, method, headless):
         cli("remove", "hotkeys", "switch")
 
 
-def cinnamon(runtime):
+def type_after_denial(env, shell, policy, method):
+    """Check a real key and saved file after the private bus refuses the request."""
+    helpers = runpy.run_path(str(Path(__file__).with_name("check-apps.py")))
+    trace = Path("refused.log")
+    command, target = helpers["command"]("xed", "wayland")
+
+    def cli(*cmd):
+        return sp.check_output([binary, *cmd], env=env, text=True, timeout=6).strip()
+
+    require(cli("status") == "Остановлен", "Профиль занят")
+    cli("put", "hotkeys", "switch", "<Control><Alt><Shift>j")
+    try:
+        cli("start", "--headless")
+        with helpers["launched"]([binary, "run", "--", *command],
+                                 dict(env, WAYLAND_DEBUG="client"), trace) as app:
+            keyboard = helpers["Keyboard"](app, shell, trace)
+            try:
+                desk.wait_until(keyboard.focused, "окно Xed")
+                keyboard.prepare(0)
+                policy(method)
+                keyboard.type([44], [37, 50, 64])
+                warning = "Cinnamon не подтвердил смену раскладки"
+                desk.wait_until(lambda: warning in cli("status"), "предупреждение при отказе")
+                keyboard.type([10, 11, 12, 13, 39])
+                keyboard.type([39], [37])
+                desk.wait_until(lambda: target.read_text().rstrip("\n") == "1234s", "сохранение после отказа")
+                require(keyboard.source() == "us" and warning in cli("doctor"), "Язык или предупреждение")
+                print("Xed — после AccessDenied сохранено 1234s, us", flush=True)
+            finally:
+                keyboard.x.XCloseDisplay(keyboard.display)
+    finally:
+        policy()
+        if cli("status") != "Остановлен":
+            cli("stop")
+        cli("remove", "hotkeys", "switch")
+
+
+def cinnamon(runtime, shell):
     env = dict(os.environ, XDG_SESSION_TYPE="wayland", WAYLAND_DISPLAY="wayland-0", GDK_BACKEND="wayland")
     env.pop("DISPLAY")
     address = env["DBUS_SESSION_BUS_ADDRESS"]
@@ -232,6 +270,7 @@ def cinnamon(runtime):
     doctor(dict(env, XDG_CURRENT_DESKTOP="Other"), "Wayland", "только в Cinnamon")
     for headless in (True, False):
         check_switch(env, policy, write, headless)
+    type_after_denial(env, shell, policy, write)
     if args.xwayland:
         xwayland(env, runtime)
     require(desk.cinnamon_source() == "us", "Исходная раскладка не восстановлена")
@@ -244,8 +283,8 @@ def main():
     if args.workspace:
         runtime = desk.ensure_desktop(args.workspace)
         if args.cinnamon:
-            with desk.cinnamon_desktop(runtime):
-                cinnamon(runtime)
+            with desk.cinnamon_desktop(runtime) as shell:
+                cinnamon(runtime, shell)
         else:
             x11(runtime)
         return

@@ -1,5 +1,7 @@
 # Испытания установленной версии
 
+> Здесь сохранены результаты ранних версий. Для версии 0.4.0 с отдельными подключениями см. [проверки приложений в X11 и Wayland](applications.md).
+
 [Установка](install.md) · [X11 № 28](https://github.com/Foxkovsky/layout-switcher/issues/28) · [Wayland № 29](https://github.com/Foxkovsky/layout-switcher/issues/29) · [Управление № 30](https://github.com/Foxkovsky/layout-switcher/issues/30)
 
 **29 декабря 2026 года · Linux Mint 27 Cinnamon · x86-64.** В Xed работают оба направления исправления. В Firefox, Writer, VS Code и Velocitty переключатель не исправил ввод даже при запуске через `layout-switcher run`. Модуль подключается к доступному для редактирования `GtkTextView` в процессе GTK 3. Само наличие GTK в программе поддержки её текстового поля не гарантирует.
