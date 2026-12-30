@@ -92,7 +92,14 @@ fn token(
         );
     let choice = decision::candidate(input, &mapped, !from_ru, false, contextual)?;
     let source = known(choice.original, from_ru);
-    if source == Some(true) {
+    // Windows 11 reports "[kt" as correctly spelled because it ignores
+    // the bracket and recognizes "kt". For a known Russian word bounded
+    // by two letter keys like Х and Б, that verdict covers only the middle.
+    let bounded = !from_ru
+        && input.starts_with('[')
+        && input.ends_with([',', '.', ';', ':'])
+        && fallback(&mapped);
+    if source == Some(true) && !bounded {
         return None;
     }
     if choice.trusted {
@@ -354,6 +361,17 @@ mod tests {
             assert_eq!(rya_auto_utf16(bad.as_mut_ptr(), bad.len(), 0, None), 0);
         }
         assert_eq!(bad, [0xD800, 32]);
+    }
+
+    #[test]
+    fn fragment_accepted_by_windows_is_not_the_whole_word() {
+        let partial = |_: &str, ru: bool| (!ru).then_some(true);
+        assert_eq!(decide("[kt, ", false, &partial), Some((5, "хлеб ".into())));
+        for text in ["kt ", "kt, ", "[kt ", "[kt] ", "[test, ", "ghbdtn, "] {
+            assert_eq!(decide(text, false, &partial), None, "{text}");
+        }
+        let rejected = |_: &str, ru: bool| Some(!ru);
+        assert_eq!(decide("[kt, ", false, &rejected), None);
     }
 
     #[test]
