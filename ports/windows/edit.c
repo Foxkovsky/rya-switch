@@ -17,7 +17,21 @@
 // Yield between stages so the client can deliver focus, key and caret
 // changes. Elapsed time alone is never authorization to replace a range.
 enum { DETECT, SPACE, PREPARE, REPLACE, ABORT };
-enum { QUIET_MS = 115, CONFIRM_MS = 40, MAX_MS = 340 };
+enum { QUIET_MS = 115, DRAFT_MS = 550, CONFIRM_MS = 40, GRACE_MS = 225 };
+
+// Codex groups adjacent changes while typing. Wait for its undo group
+// to close before starting the replacement. Inspect only this process's
+// executable name, never a document name or the window title.
+static UINT quiet_period(void) {
+    WCHAR path[MAX_PATH];
+    DWORD size = GetModuleFileNameW(NULL, path, ARRAYSIZE(path));
+    if (!size || size >= ARRAYSIZE(path)) return DRAFT_MS;
+    const WCHAR *name = wcsrchr(path, L'\\');
+    name = name ? name + 1 : path;
+    return !_wcsicmp(name, L"ChatGPT.exe") || !_wcsicmp(name, L"Codex.exe")
+        ? DRAFT_MS : QUIET_MS;
+}
+
 typedef struct {
     ITfEditSession iface;
     LONG refs;
@@ -34,7 +48,9 @@ typedef struct {
     BOOL aborting, closed, dispatched;
     TfClientId client;
     LONG caret;
+    RECT anchor;
     ULONGLONG deadline, due;
+    UINT quiet_ms;
     UINT_PTR timer;
     unsigned stage;
     HWND timer_window;
@@ -76,9 +92,29 @@ static BOOL caret_at(ITfRange *range, LONG *position) {
     return TRUE;
 }
 
-static BOOL expected_caret(Edit *edit, ITfRange *range) {
+// Two editors in a single Chromium view can expose the same TSF context,
+// text and ACP offset. A change of caret line or a large horizontal jump
+// cancels the edit even if the second editor contains an identical draft.
+static BOOL caret_rect(Edit *edit, TfEditCookie ec, ITfRange *range, RECT *rect) {
+    BOOL clipped = TRUE;
+    return ITfContextView_GetTextExt(edit->view, ec, range, rect, &clipped) == S_OK &&
+           !clipped && rect->bottom > rect->top;
+}
+
+static BOOL expected_caret(Edit *edit, TfEditCookie ec, ITfRange *range) {
     LONG position = -1;
-    return caret_at(range, &position) && position == edit->caret + (edit->separated ? 1 : 0);
+    RECT rect;
+    if (!caret_at(range, &position) || position != edit->caret + (edit->separated ? 1 : 0) ||
+        !caret_rect(edit, ec, range, &rect)) return FALSE;
+    // The initial space can advance the caret by up to one line height.
+    // Once prepared there is no further text input before the final write.
+    LONGLONG height = (LONGLONG)edit->anchor.bottom - edit->anchor.top;
+    LONGLONG x = (LONGLONG)rect.left - edit->anchor.left;
+    LONGLONG y = (LONGLONG)rect.top - edit->anchor.top;
+    LONGLONG limit = edit->stage == PREPARE ? height : 2;
+    if (y < -2 || y > 2 || x < -limit || x > limit) return FALSE;
+    if (edit->stage == PREPARE) edit->anchor = rect;
+    return TRUE;
 }
 
 static HWND panel(void) {
@@ -256,7 +292,7 @@ static HRESULT WINAPI correct(ITfEditSession *self, TfEditCookie ec) {
         !ordinary(edit->ctx, ec, sel.range) ||
         ITfRange_Clone(sel.range, &span) != S_OK ||
         FAILED(ITfRange_ShiftStart(span, ec, -255, &moved, NULL)) || moved >= 0 ||
-        !same_field(edit) ||
+        !ordinary(edit->ctx, ec, span) || !same_field(edit) ||
         ITfRange_GetText(span, ec, 0, text, 255, &count) != S_OK || count > 255 || (LONG)count != -moved)
         goto done;
     // Ignore earlier paragraphs. Never treat a clipped identifier as a word.
@@ -273,7 +309,8 @@ static HRESULT WINAPI correct(ITfEditSession *self, TfEditCookie ec) {
     if (ITfContext_QueryInterface(edit->ctx, &IID_ITfContextComposition,
                                   (void **)&composer) != S_OK) goto done;
     ULONG n = 0;
-    if (caret_at(sel.range, &edit->caret) && ITfRange_GetText(span, ec, 0, edit->original, width - 1, &n) == S_OK &&
+    if (caret_at(sel.range, &edit->caret) && caret_rect(edit, ec, sel.range, &edit->anchor) &&
+        ITfRange_GetText(span, ec, 0, edit->original, width - 1, &n) == S_OK &&
         (LONG)n == width - 1 && same_field(edit)) {
         edit->width = width;
         edit->original[n] = L' ';
@@ -302,7 +339,7 @@ static HRESULT WINAPI separate(ITfEditSession *self, TfEditCookie ec) {
         ITfComposition_GetRange(edit->composition, &span) != S_OK || !span ||
         ITfContext_GetSelection(edit->ctx, ec, TF_DEFAULT_SELECTION, 1, &sel, &found) != S_OK ||
         found != 1 || !sel.range || sel.style.fInterimChar || !collapsed(sel.range, ec) ||
-        !expected_caret(edit, sel.range) ||
+        !expected_caret(edit, ec, sel.range) ||
         ITfRange_IsEqualEnd(span, ec, sel.range, TF_ANCHOR_END, &at_end) != S_OK || !at_end ||
         !collapsed(span, ec) || !ordinary(edit->ctx, ec, span) ||
         ITfRange_Clone(span, &word) != S_OK ||
@@ -326,6 +363,19 @@ cleanup:
     return edit->separated ? S_OK : S_FALSE;
 }
 
+// A rich editor may normalize the newly inserted final space to NBSP.
+// Only allow that change before starting the composition. From then on
+// the entire range, including the actual separator, must match exactly.
+static BOOL match_separator(Edit *edit, const WCHAR *text, ULONG length) {
+    if (edit->width < 2 || length != (ULONG)edit->width ||
+        wmemcmp(text, edit->original, length - 1)) return FALSE;
+    WCHAR last = text[length - 1];
+    if (last != L' ' && last != 0x00a0) return FALSE;
+    edit->original[length - 1] = last;
+    edit->replacement[length - 1] = last;
+    return TRUE;
+}
+
 static HRESULT WINAPI commit(ITfEditSession *self, TfEditCookie ec) {
     Edit *edit = (Edit *)self;
     ITfRange *span = NULL;
@@ -342,12 +392,12 @@ static HRESULT WINAPI commit(ITfEditSession *self, TfEditCookie ec) {
         if (same_field(edit) && writable(edit->ctx) &&
             ITfContext_GetSelection(edit->ctx, ec, TF_DEFAULT_SELECTION, 1, &sel, &found) == S_OK &&
             found == 1 && sel.range && !sel.style.fInterimChar && collapsed(sel.range, ec) &&
-            expected_caret(edit, sel.range) && ordinary(edit->ctx, ec, sel.range) &&
+            expected_caret(edit, ec, sel.range) && ordinary(edit->ctx, ec, sel.range) &&
             ITfRange_Clone(sel.range, &span) == S_OK &&
             SUCCEEDED(ITfRange_ShiftStart(span, ec, -edit->width, &moved, NULL)) &&
             moved == -edit->width && ordinary(edit->ctx, ec, span) &&
             ITfRange_GetText(span, ec, 0, check, ARRAYSIZE(check), &n) == S_OK &&
-            (LONG)n == edit->width && !wmemcmp(check, edit->original, n) &&
+            match_separator(edit, check, n) &&
             ITfContext_QueryInterface(edit->ctx, &IID_ITfContextComposition,
                                       (void **)&composer) == S_OK && same_field(edit)) {
             if (ITfContextComposition_StartComposition(composer, ec, span, &edit->sink,
@@ -361,18 +411,21 @@ static HRESULT WINAPI commit(ITfEditSession *self, TfEditCookie ec) {
         ITfComposition_GetRange(edit->composition, &span) != S_OK || !span ||
         ITfContext_GetSelection(edit->ctx, ec, TF_DEFAULT_SELECTION, 1, &sel, &found) != S_OK ||
         found != 1 || !sel.range || sel.style.fInterimChar || !collapsed(sel.range, ec) ||
-        !expected_caret(edit, sel.range) ||
+        !expected_caret(edit, ec, sel.range) ||
         ITfRange_IsEqualEnd(span, ec, sel.range, TF_ANCHOR_END, &at_end) != S_OK || !at_end ||
         !ordinary(edit->ctx, ec, span) ||
         ITfRange_GetText(span, ec, 0, check, ARRAYSIZE(check), &n) != S_OK ||
         (LONG)n != edit->width || wmemcmp(check, edit->original, n) ||
         !same_field(edit) || edit->terminated) goto cleanup;
     if (ITfRange_SetText(span, ec, TF_ST_CORRECTION, edit->replacement, edit->width) == S_OK) {
-        edit->committed = TRUE;
-        if (same_field(edit) && ITfRange_Collapse(span, ec, TF_ANCHOR_END) == S_OK) {
+        // The text has already changed. Never retry a rejected caret move
+        // or switch profiles when the editor refused the final selection.
+        if (same_field(edit) && ITfRange_Collapse(span, ec, TF_ANCHOR_END) == S_OK &&
+            same_field(edit)) {
             TF_SELECTION caret = {span, {TF_AE_NONE, FALSE}};
-            ITfContext_SetSelection(edit->ctx, ec, 1, &caret);
+            edit->committed = ITfContext_SetSelection(edit->ctx, ec, 1, &caret) == S_OK;
         }
+        if (!edit->committed) edit->aborting = TRUE;
     }
 cleanup:
 finish:
@@ -453,7 +506,7 @@ void rya_before_key(void) {
 }
 
 static BOOL schedule(Edit *edit, UINT_PTR id) {
-    UINT delay = id == 1 ? QUIET_MS : CONFIRM_MS;
+    UINT delay = id == 1 ? edit->quiet_ms : CONFIRM_MS;
     edit->due = GetTickCount64() + delay;
     edit->timer = SetTimer(edit->timer_window, id, delay, NULL);
     return edit->timer != 0;
@@ -475,7 +528,13 @@ static LRESULT CALLBACK timer_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     }
     if (msg != WM_TIMER || wp != edit->timer || edit->dispatched || !edit->timer)
         return DefSubclassProc(hwnd, msg, wp, lp);
-    if (GetTickCount64() < edit->due) return 0;
+    ULONGLONG now = GetTickCount64();
+    // A coarse timer may fire a few milliseconds early. A second full
+    // interval could exceed the deadline, so wait only for the remainder.
+    if (now < edit->due) {
+        if (SetTimer(hwnd, wp, (UINT)(edit->due - now), NULL)) return 0;
+        edit->aborting = TRUE;
+    }
     edit_add(&edit->iface);
     edit->dispatched = TRUE;
     KillTimer(hwnd, edit->timer);
@@ -539,7 +598,8 @@ BOOL rya_space(ITfThreadMgr *mgr, TfClientId client, ITfContext *context, LANGID
     edit->token = token;
     edit->lang = lang;
     edit->client = client;
-    edit->deadline = GetTickCount64() + MAX_MS;
+    edit->quiet_ms = quiet_period();
+    edit->deadline = GetTickCount64() + edit->quiet_ms + GRACE_MS;
     pending = edit;
     ITfThreadMgr_AddRef(mgr);
     ITfContext_AddRef(context);

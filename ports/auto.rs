@@ -150,7 +150,7 @@ fn recent(prefix: &str) -> String {
 }
 
 fn preceding_initial(prefix: &str) -> Option<&str> {
-    let before = prefix.strip_suffix(' ')?;
+    let before = prefix.strip_suffix([' ', '\u{a0}'])?;
     let head = before.rsplit(char::is_whitespace).next()?;
     if !matches!(head, "b" | "d" | "f") {
         return None;
@@ -164,7 +164,10 @@ fn decide(
     from_ru: bool,
     known: &impl Fn(&str, bool) -> Option<bool>,
 ) -> Option<(usize, String)> {
-    let body = line.strip_suffix(' ')?;
+    // Contenteditable editors may materialize a typed space as NBSP.
+    // Preserve each separator, including a different one after an initial.
+    let end = line.chars().next_back()?;
+    let body = line.strip_suffix([' ', '\u{a0}'])?;
     let part = body.rsplit(char::is_whitespace).next()?;
     let word = part.trim_end_matches(MARKS);
     if word.is_empty() || part.chars().count() > 48 || word.contains(['@', '/', '\\', '_']) {
@@ -183,7 +186,7 @@ fn decide(
                 .chars()
                 .map(keyboard::mapper(false, false, false))
                 .collect();
-            return Some((length, format!("{short}{suffix} ")));
+            return Some((length, format!("{short}{suffix}{end}")));
         }
         return None;
     }
@@ -202,9 +205,10 @@ fn decide(
         extended.or_else(|| token(word, from_ru, head, known).map(|s| (s, suffix)))?;
     if let Some(initial) = head {
         let left = keyboard::mapper(false, false, false)(initial.chars().next()?);
-        Some((length + 2, format!("{left} {mapped}{marks} ")))
+        let gap = prefix.chars().next_back()?;
+        Some((length + 2, format!("{left}{gap}{mapped}{marks}{end}")))
     } else {
-        Some((length, format!("{mapped}{marks} ")))
+        Some((length, format!("{mapped}{marks}{end}")))
     }
 }
 
@@ -231,7 +235,7 @@ pub unsafe extern "C" fn rya_auto_utf16(
     }
     // SAFETY: count is bounded and the caller grants exclusive access.
     let units = unsafe { std::slice::from_raw_parts_mut(text, count) };
-    if units.last() != Some(&32) || units.iter().any(|&u| u < 32 && u != 9) {
+    if !matches!(units.last(), Some(32 | 0xa0)) || units.iter().any(|&u| u < 32 && u != 9) {
         return 0;
     }
     let Ok(line) = String::from_utf16(units) else {
@@ -311,6 +315,24 @@ mod tests {
             ("я работаю в codex b ", "я работаю в codex и ", 2),
         ] {
             assert_eq!(apply(line, false, None), (expected.into(), width));
+        }
+    }
+
+    #[test]
+    fn composer_preserves_spaces_between_words_and_after_the_suffix() {
+        for gap in [' ', '\u{a0}'] {
+            for end in [' ', '\u{a0}'] {
+                let input = format!("вот f{gap}nen{end}");
+                assert_eq!(
+                    apply(&input, false, None),
+                    (format!("вот а{gap}тут{end}"), 6)
+                );
+                let input = format!("🗒️ руддщ!{end}");
+                assert_eq!(apply(&input, true, None), (format!("🗒️ hello!{end}"), 7));
+            }
+        }
+        for text in ["ghbdtn\u{200b}", "f\u{a0}test ", "b\u{a0}", "ghbdtn\u{a0} "] {
+            assert_eq!(apply(text, false, None), (text.into(), 0));
         }
     }
 

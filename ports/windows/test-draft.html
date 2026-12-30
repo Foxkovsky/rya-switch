@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>RЯ Switch · Черновики</title>
+<style>
+  body { max-width: 46rem; margin: 2rem auto; font: 18px/1.45 "Segoe UI", sans-serif; color: #162e3b }
+  h1 { font-size: 1.55rem }
+  .draft { padding: .8rem 1rem; border: 1px solid #87999f; border-radius: .6rem; white-space: pre-wrap }
+  .draft:focus { outline: 3px solid #27a99c }
+  p { margin: .25em 0 }
+  section { margin: 1rem 0 }
+  button { padding: .45rem .8rem; font: inherit; margin: .25rem .4rem .25rem 0 }
+  output { display: block; margin-top: .5rem; font-weight: 600 }
+  .error { color: #9c2244 }
+</style>
+<h1>Проверка черновиков без отправки</h1>
+Выберите профиль RЯ Switch (US) и сценарий. Нажмите пробел один раз.
+Для проверки отмены нажмите Ctrl+Z после исправления.
+<section>
+  <button id="normal">Обычный ввод</button>
+  <button id="space">Уход после пробела</button>
+  <button id="composition">Уход при исправлении</button>
+</section>
+<section>
+  Первый черновик
+  <div id="first" role="textbox" aria-label="Первый черновик" aria-multiline="true"
+       contenteditable="true" spellcheck="false" class="draft"></div>
+  <output id="result" aria-live="polite"></output>
+</section>
+<section>
+  Второй черновик с тем же словом и позицией курсора
+  <div id="second" role="textbox" aria-label="Второй черновик" aria-multiline="true"
+       contenteditable="true" spellcheck="false" class="draft"></div>
+  <output id="neighbor" aria-live="polite"></output>
+</section>
+<script>
+  const first = document.getElementById("first");
+  const second = document.getElementById("second");
+  const result = document.getElementById("result");
+  const neighbor = document.getElementById("neighbor");
+  const template = "<p>📎 Черновик</p><p><strong>Текст ghbdtn</strong></p>";
+  let mode, moved, changed, corrected, original, timer;
+  function focusEnd(box) {
+    box.focus();
+    const text = box.querySelector("strong").lastChild;
+    document.getSelection().collapse(text, text.length);
+  }
+  function check() {
+    changed ||= second.innerHTML !== original;
+    neighbor.textContent = changed ? "Ошибка в соседнем поле" : "Соседнее поле цело";
+    neighbor.className = changed ? "error" : "";
+    const text = first.querySelector("strong")?.textContent;
+    const valid = first.childNodes.length === 2 &&
+      first.firstElementChild?.outerHTML === "<p>📎 Черновик</p>" &&
+      first.lastElementChild?.textContent === text;
+    const before = /^Текст ghbdtn[ \u00a0]$/u.test(text);
+    const after = /^Текст привет[ \u00a0]$/u.test(text);
+    const caret = document.getSelection().isCollapsed;
+    const ok = valid && (mode === "normal" ?
+      (after && caret) || (corrected && before) :
+      moved && before && caret && document.activeElement === second);
+    result.className = ok ? "" : "error";
+    result.textContent = !ok ? "Проверьте текст, выделение и фокус" :
+      after ? "Исправлено, один пробел" :
+      corrected ? "Исходное слово восстановлено" : "Фокус сменился, исходное слово сохранено";
+    corrected ||= valid && after && caret;
+  }
+  function move() {
+    if (moved || document.activeElement !== first) return;
+    moved = true;
+    focusEnd(second);
+  }
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(check, 900);
+  }
+  function reset(next) {
+    clearTimeout(timer);
+    mode = next;
+    moved = changed = corrected = false;
+    first.innerHTML = template;
+    second.innerHTML = template;
+    second.querySelector("strong").firstChild.appendData(" ");
+    original = second.innerHTML;
+    result.textContent = "Нажмите пробел";
+    result.className = neighbor.className = "";
+    neighbor.textContent = "";
+    focusEnd(first);
+  }
+  for (const button of document.querySelectorAll("button"))
+    button.onclick = () => reset(button.id);
+  first.oninput = () => {
+    if (mode === "space" && /ghbdtn[ \u00a0]$/u.test(first.textContent)) move();
+    schedule();
+  };
+  first.addEventListener("compositionstart", () => {
+    if (mode === "composition" && /ghbdtn[ \u00a0]$/u.test(first.textContent)) move();
+    schedule();
+  });
+  second.oninput = () => { changed = true; schedule(); };
+  reset("normal");
+</script>
+</html>

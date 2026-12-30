@@ -11,6 +11,9 @@ static const struct Sample {
     LPCWSTR input, expected;
     int ru;
 } cases[] = {
+    {L"ghbdtn\u00a0", L"привет\u00a0", 0}, {L"руддщ\u00a0", L"hello\u00a0", 1},
+    {L"b\u00a0rfr ", L"и\u00a0как ", 0}, {L"f nen\u00a0", L"а тут\u00a0", 0},
+    {L"f\u00a0test ", L"f\u00a0test ", 0}, {L"ghbdtn\u200b", L"ghbdtn\u200b", 0},
     {L"ghbdtn ", L"привет ", 0}, {L"Ghbdtn ", L"Привет ", 0},
     {L"руддщ ", L"hello ", 1}, {L"кгые ", L"rust ", 1},
     {L"щзутсщву ", L"opencode ", 1}, {L"вуузыуул ", L"deepseek ", 1},
