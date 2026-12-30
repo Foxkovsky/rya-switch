@@ -1,0 +1,49 @@
+name: Windows and macOS previews
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'ports/**'
+      - 'src/actions/preview/keyboard.rs'
+      - 'assets/icons/hicolor/**'
+      - '.github/workflows/ports.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build Win32 and run native control tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup target add x86_64-pc-windows-gnu
+          $out = Join-Path $env:RUNNER_TEMP 'rya'
+          python ports/windows/build.py $out
+          & "$out/check.exe"
+          $check = Start-Process -FilePath "$out/rya-switch.exe" -ArgumentList '--self-test' -Wait -PassThru
+          if ($check.ExitCode -ne 0) { throw "Win32 self-test failed ($($check.ExitCode))" }
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build app and check the Swift bridge
+        run: |
+          bash ports/macos/build.sh "$RUNNER_TEMP/rya"
+          "$RUNNER_TEMP/rya/RЯ Switch.app/Contents/MacOS/RЯ Switch" --self-test
+      - name: Exercise all keys in both directions
+        run: |
+          rustc --edition 2024 --test ports/lib.rs -o "$RUNNER_TEMP/keys"
+          "$RUNNER_TEMP/keys"

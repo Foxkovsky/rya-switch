@@ -1,66 +1,18 @@
 //! Shared text decisions for the editor, CLI and settings. The caller supplies all input.
 use crate::config::Config;
 
+mod keyboard;
 mod phrase;
 mod recognition;
 pub(crate) use phrase::{leading_pair, wait_for_more};
 
-// Physical keys from the number row through the bottom row, unshifted then shifted.
-const US: &str = concat!(
-    "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./",
-    "~!@#$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>?"
-);
-const GB: &str = concat!(
-    "`1234567890-=qwertyuiop[]#asdfghjkl;'zxcvbnm,./",
-    "¬!\"£$%^&*()_+QWERTYUIOP{}~ASDFGHJKL:@ZXCVBNM<>?"
-);
-const RU: &str = concat!(
-    "ё1234567890-=йцукенгшщзхъ\\фывапролджэячсмитьбю.",
-    "Ё!\"№;%:?*()_+ЙЦУКЕНГШЩЗХЪ/ФЫВАПРОЛДЖЭЯЧСМИТЬБЮ,"
-);
-const RU_MAC: &str = concat!(
-    "<1234567890-=йцукенгшщзхъёфывапролджэячсмитьбю/",
-    ">!\"№%:,.;()_+ЙЦУКЕНГШЩЗХЪЁФЫВАПРОЛДЖЭЯЧСМИТЬБЮ?"
-);
-
-// Build each layout/direction once. Do not scan both keyboard rows again
-// for every letter of every word. Unknown Unicode scalars pass through.
 fn convert(cfg: &Config, input: &str, from: &str) -> String {
-    use std::sync::OnceLock;
-    fn slot(ch: char) -> Option<usize> {
-        match ch {
-            '\0'..='\u{7f}' => Some(ch as usize),
-            'Ё'..='ё' => Some(128 + ch as usize - 'Ё' as usize),
-            '£' => Some(209),
-            '¬' => Some(210),
-            '№' => Some(211),
-            _ => None,
-        }
-    }
-    static MAPS: [OnceLock<[char; 212]>; 8] = [const { OnceLock::new() }; 8];
-    let mac = cfg.get("layout-ru") == "ru_mac";
-    let gb = cfg.get("layout-en") == "gb";
-    let reverse = from == "RU";
-    let index = 4 * usize::from(mac) + 2 * usize::from(gb) + usize::from(reverse);
-    let map = MAPS[index].get_or_init(|| {
-        let ru = if mac { RU_MAC } else { RU };
-        let en = if gb { GB } else { US };
-        let (src, dst) = if reverse { (ru, en) } else { (en, ru) };
-        let mut table = ['\0'; 212];
-        for (key, value) in src.chars().zip(dst.chars()) {
-            table[slot(key).expect("physical keyboard key")] = value;
-        }
-        table
-    });
-    input
-        .chars()
-        .map(|ch| {
-            slot(ch)
-                .map(|i| map[i])
-                .filter(|v| *v != '\0')
-                .unwrap_or(ch)
-        })
-        .collect()
+    let map = keyboard::mapper(
+        from == "RU",
+        cfg.get("layout-ru") == "ru_mac",
+        cfg.get("layout-en") == "gb",
+    );
+    input.chars().map(map).collect()
 }
 
 fn direction(text: &str, fallback: &str) -> &'static str {
@@ -364,6 +316,7 @@ pub(crate) fn preview_with_context(
 
 #[cfg(test)]
 mod tests {
+    use super::keyboard::{GB, RU, RU_MAC, US};
     use super::*;
     fn config() -> Config {
         let mut cfg = Config::default();

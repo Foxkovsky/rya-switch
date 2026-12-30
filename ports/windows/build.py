@@ -1,0 +1,65 @@
+"""Build the standalone Win32 preview with Rust and MinGW-w64."""
+import argparse
+import os
+from pathlib import Path
+import struct
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+PORTS = HERE.parent
+ROOT = PORTS.parent
+TARGET = "x86_64-pc-windows-gnu"
+
+
+def icon(path):
+    # Vista and later accept PNG data inside ICO. Reuse the approved exports.
+    sizes = (16, 24, 32, 48, 64, 128, 256)
+    blobs = bytearray()
+    directory = bytearray(struct.pack("<HHH", 0, 1, len(sizes)))
+    for size in sizes:
+        image = ROOT / f"assets/icons/hicolor/{size}x{size}/apps/layout-switcher.png"
+        png = image.read_bytes()
+        if struct.unpack(">II", png[16:24]) != (size, size):
+            raise ValueError(f"Wrong icon size in {image}")
+        directory += struct.pack("<BBBBHHII", size % 256, size % 256, 0, 0, 1, 32,
+                                 len(png), 6 + 16 * len(sizes) + len(blobs))
+        blobs += png
+    path.write_bytes(directory + blobs)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--sysroot", type=Path, help="Optional isolated Rust sysroot")
+    args = parser.parse_args()
+    out = args.out.resolve()
+    out.mkdir(exist_ok=True, parents=True)
+    prefix = "" if os.name == "nt" else "x86_64-w64-mingw32-"
+    cc = os.environ.get("CC", prefix + "gcc")
+    windres = os.environ.get("WINDRES", prefix + "windres")
+    sysroot = ["--sysroot", args.sysroot.resolve()] if args.sysroot else []
+
+    with tempfile.TemporaryDirectory(dir=out) as tmp:
+        def run(*cmd):
+            subprocess.run(cmd, cwd=tmp, check=True)
+
+        run("rustc", "--edition", "2024", "--target", TARGET, *sysroot,
+            "--crate-name", "rya", "--crate-type", "staticlib", "-O", "-C", "panic=abort",
+            "--remap-path-prefix", f"{ROOT}=/rya", PORTS / "lib.rs", "-o", "librya.a")
+        icon(Path(tmp) / "rya.ico")
+        (Path(tmp) / "rya.manifest").write_bytes((HERE / "app.manifest").read_bytes())
+        (Path(tmp) / "rya.rc").write_text('101 ICON "rya.ico"\n1 24 "rya.manifest"\n', encoding="ascii")
+        run(windres, "--preprocessor", cc, "--preprocessor-arg=-E", "--preprocessor-arg=-xc",
+            "-i", "rya.rc", "-O", "coff", "-o", "rya.o")
+        flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-finput-charset=UTF-8",
+                 "-Os", "-s", "-static", "-I", PORTS]
+        libs = ["librya.a", "-lkernel32", "-lntdll", "-luserenv", "-lws2_32", "-ldbghelp",
+                "-lbcrypt", "-ladvapi32"]
+        run(cc, *flags, PORTS / "check.c", *libs, "-o", out / "check.exe")
+        run(cc, *flags, "-mwindows", "-municode", HERE / "main.c", "rya.o", *libs,
+            "-luser32", "-lgdi32", "-o", out / "rya-switch.exe")
+
+
+if __name__ == "__main__":
+    main()
