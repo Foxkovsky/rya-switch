@@ -235,7 +235,7 @@ impl Desktop {
                 let mut hint = if available {
                     "Значок доступен в системном трее."
                 } else {
-                    "Трей недоступен. Используйте меню приложений или команду layout-switcher show."
+                    "Трей недоступен. Для повторного запуска выберите RЯ Switch в меню приложений."
                 }
                 .to_owned();
                 if !self.tray.can_float() {
@@ -245,7 +245,7 @@ impl Desktop {
                 self.view.message(if available {
                     "Изменения сохраняются автоматически"
                 } else {
-                    "Трей недоступен · Открыть окно снова можно командой layout-switcher show"
+                    "Трей недоступен · Открыть RЯ Switch снова можно из меню приложений"
                 });
             }
             if let Some(r) = &self.worker
