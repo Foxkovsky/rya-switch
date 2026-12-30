@@ -11,9 +11,7 @@ import time
 gi.require_version("IBus", "1.0")
 from gi.repository import Gio, GLib, IBus as I
 
-I.init()
-BUS = I.Bus.new()
-LOOP = GLib.MainLoop()
+BUS = LOOP = None
 NAME = "layout-switcher-ru-en"
 PRIVATE = I.InputHints.PRIVATE | I.InputHints.HIDDEN_TEXT | I.InputHints.NO_SPELLCHECK
 WORD = re.compile(r"(?:^|\s)([A-Za-zА-Яа-яЁё]{1,64})\Z")
@@ -111,8 +109,11 @@ class Engine(I.Engine):
             # A busy shell can time out. Recheck the same window and input
             # context before making a decision about a pending word.
             active = cinnamon_window()
-        return (active is not None and active[1] and active[0] == self.window
-                and BUS.current_input_context() == self.path)
+        if BUS.current_input_context() != self.path:
+            return False
+        if active is None:
+            return None  # timeout is distinct from a confirmed focus change
+        return active[1] and active[0] == self.window
 
     def forget(self):
         if self.timer:
@@ -139,10 +140,16 @@ class Engine(I.Engine):
 
         GLib.idle_add(notify, priority=GLib.PRIORITY_HIGH)
 
-    def expire(self):
+    def expire(self, retry=True):
         self.timer = 0
-        if self.pending and self.focused():
-            self.boundary = False
+        if not self.pending:
+            return False
+        self.boundary = False
+        active = self.focused()
+        if active is None and retry:
+            # One bounded retry. Reset/FocusOut cancels this callback.
+            self.timer = GLib.timeout_add(80, self.expire, False)
+        elif active:
             self.finish_word(self.pending)
         else:
             self.forget()
@@ -168,7 +175,14 @@ class Engine(I.Engine):
                                            key in (I.KEY_BackSpace, I.KEY_Delete))
             return False
         if not self.focused():
+            self.boundary = False
             self.forget()
+            return False
+        if self.pending and not self.boundary:
+            # A new key arrived during the bounded retry after timeout.
+            # Do not correct the expired word or reorder the two inputs.
+            self.finish_word(self.pending)
+            self.boundary = delimiter
             return False
         if letter and len(self.pending) < 64:
             if not self.pending:
@@ -194,6 +208,7 @@ class Engine(I.Engine):
                 if result:
                     self.applied()
                 return not manual or result is not None
+            self.boundary = False
             self.forget()
             return False
         else:
@@ -215,8 +230,11 @@ class Engine(I.Engine):
     def do_reset(self):
         # Firefox resets the IM context after every character in a textarea.
         # Keep only the length until the next boundary in that same context.
-        if self.app not in ("firefox", "firefox-bin"):
-            self.clear()
+        keep_length = not self.composing() and self.app in ("firefox", "firefox-bin")
+        typed = self.typed
+        self.clear()
+        if keep_length:
+            self.typed = typed
         self.request_context()
 
     def request_context(self):
@@ -241,6 +259,8 @@ class Engine(I.Engine):
         # IBus context. It cannot identify the original program for us.
         self.proxy = client == "cinnamon"
         active = cinnamon_window() if self.proxy else None
+        if self.proxy and active is None and BUS.current_input_context() == path:
+            active = cinnamon_window()
         self.window = active[0] if active else None
         self.app = client.split(":", 1)[-1] if ":" in client else "unknown"
         if self.proxy:
@@ -408,6 +428,10 @@ def cinnamon_layout():
 
 
 def main():
+    global BUS, LOOP
+    I.init()
+    BUS = I.Bus.new()
+    LOOP = GLib.MainLoop()
     if not BUS.is_connected():
         return 3
     previous = current()
@@ -524,4 +548,5 @@ for delay in (0.06, 0.12, 0.20):
 sys.exit(5)
 """
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())
