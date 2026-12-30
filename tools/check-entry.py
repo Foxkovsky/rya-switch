@@ -57,7 +57,29 @@ def fixture():
 
     settle(1)
     word("ghbdtn", "ghbdtn ")
+    word("f nen", "f nen ")
     cli("set", "single-line", "true")
+    for before, after in (("f nen", "а тут"), ("🙂 привет b nen", "🙂 привет и тут")):
+        word(before, after + " ")
+        desk["wait_until"](lambda: " · RU · " in cli("status"), "Pair layout")
+        press("u")
+        need(entry.get_text() == before + " " and entry.get_position() == len(before) + 1,
+             "Undo must restore the whole pair")
+        desk["wait_until"](lambda: " · EN · " in cli("status"), "Pair undo layout")
+    for before in ("f", "nen", "git f nen", "function f nen", "f  nen", "f nen.py"):
+        word(before, before + " ")
+    cli("put", "rules", "nen", "keep")
+    word("f nen", "f nen ")
+    cli("remove", "rules", "nen")
+    cli("set", "auto", "false")
+    word("f nen", "f nen ")
+    entry.set_text("f ghbdtn")
+    entry.set_position(-1)
+    press("m")
+    need(entry.get_text() == "f привет", "Manual conversion must touch only the last word")
+    press("u")
+    need(entry.get_text() == "f ghbdtn", "Manual undo")
+    cli("set", "auto", "true")
     for before, after in [("ghbdtn", "привет"), ("руддщ", "hello")]:
         word("🙂 " + before, "🙂 " + after + " ")
         press("u")
@@ -70,6 +92,7 @@ def fixture():
     need(entry.get_text() == "один ghbdtn два" and entry.get_position() == 5, "Reverse selection")
     entry.set_visibility(False)
     word("ghbdtn", "ghbdtn ")
+    word("f nen", "f nen ")
     entry.set_visibility(True)
     for purpose in (Gtk.InputPurpose.PASSWORD, Gtk.InputPurpose.PIN, Gtk.InputPurpose.EMAIL):
         entry.set_input_purpose(purpose)
@@ -80,9 +103,11 @@ def fixture():
     entry.set_input_hints(Gtk.InputHints.NONE)
     cli("pause")
     word("ghbdtn", "ghbdtn ")
+    word("f nen", "f nen ")
     cli("resume")
     cli("put", "exceptions", "title:Sample", "all")
     word("ghbdtn", "ghbdtn ")
+    word("f nen", "f nen ")
     cli("remove", "exceptions", "title:Sample")
     word("ghbdtn", "привет ")
     entry.set_position(1)
@@ -115,7 +140,8 @@ def fixture():
     cli("set", "single-line", "false")
     word("ghbdtn", "ghbdtn ")
     window.destroy()
-    print("GtkEntry — оба направления, выделение, отмена, скрытое поле, PASSWORD, PIN, EMAIL, NO_SPELLCHECK, пауза, исключения")
+    print("GtkEntry — оба направления, контекст, ручная правка, выделение, отмена, "
+          "скрытое поле, PASSWORD, PIN, EMAIL, NO_SPELLCHECK, пауза, исключения")
 
 
 def session():

@@ -94,19 +94,45 @@ impl Field {
         allowed(self.w) && gtk_entry_get_buffer(self.w) == self.buffer
     }
 
-    // Only read the selected fragment or one bounded token next to the cursor.
-    unsafe fn token(&self) -> Option<String> {
+    // Keep the existing read bound. Only an automatic space may extend the
+    // replacement to the preceding initial, with the same checks as IBus.
+    unsafe fn preview(
+        &self,
+        cfg: &Config,
+        lang: &str,
+        auto: bool,
+    ) -> Option<(String, String, String)> {
         let m = self.marks;
-        if m.reverse.is_some() {
-            return (m.end - m.start <= 1024).then(|| slice(self.w, m.start, m.end));
-        }
-        if m.end < self.length && !slice(self.w, m.end, m.end + 1).starts_with(char::is_whitespace)
-        {
-            return None;
-        }
-        let prefix = slice(self.w, (m.end - 129).max(0), m.end);
-        let token = prefix.rsplit(char::is_whitespace).next()?;
-        (!token.is_empty() && token.chars().count() <= 128).then(|| token.to_owned())
+        let old = if m.reverse.is_some() {
+            (m.end - m.start <= 1024).then(|| slice(self.w, m.start, m.end))?
+        } else {
+            if m.end < self.length
+                && !slice(self.w, m.end, m.end + 1).starts_with(char::is_whitespace)
+            {
+                return None;
+            }
+            let prefix = slice(self.w, (m.end - 129).max(0), m.end);
+            let token = prefix.rsplit(char::is_whitespace).next()?;
+            if token.is_empty() || token.chars().count() > 128 {
+                return None;
+            }
+            if auto
+                && lang == "EN"
+                && let Some(left) = prefix.strip_suffix(token)?.strip_suffix(' ')
+                && let Some(head) = left.rsplit(char::is_whitespace).next()
+                && let Some(pair) = actions::leading_pair(
+                    cfg,
+                    head,
+                    token,
+                    &actions::recent_scripts(left.strip_suffix(head)?),
+                )
+            {
+                return Some((format!("{head} {token}"), pair, "RU".into()));
+            }
+            token.to_owned()
+        };
+        let (new, next) = actions::preview(cfg, &old, lang, !auto);
+        Some((old, new, next))
     }
 
     unsafe fn replace(
@@ -272,10 +298,9 @@ pub(super) unsafe fn key(w: P, event: P, data: P) -> i32 {
     if auto && (field.marks.reverse.is_some() || current.is_none()) {
         return 0;
     }
-    let Some(mut old) = field.token() else {
+    let Some((mut old, mut new, next)) = field.preview(&cfg, current.unwrap_or("EN"), auto) else {
         return 0;
     };
-    let (mut new, next) = actions::preview(&cfg, &old, current.unwrap_or("EN"), !auto);
     if old == new {
         return 0;
     }
