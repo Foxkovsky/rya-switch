@@ -66,7 +66,7 @@ def verify(folder):
     return info
 
 
-def desktop(folder, binary):
+def desktop(folder, binary, *, force_quote=False):
     # Exec is parsed twice by desktop implementations. No shell is involved.
     raw = str(binary)
     require(":" not in raw and not any(ord(c) < 32 or ord(c) == 127 for c in raw),
@@ -75,7 +75,10 @@ def desktop(folder, binary):
     quoted = escaped.replace("\\", "\\\\").replace("%", "%%")
     template = (folder / DESKTOP).read_text()
     require(template.count("Exec=layout-switcher show\n") == 1, "Неверный шаблон меню")
-    # Older installs have no Share action. Keep ownership checks compatible.
+    # Gio.get_executable() retains quotes. Superlight uses the basename as
+    # a lookup key, so quote only paths that need it. Autostart always quotes.
+    if not force_quote and re.fullmatch(r"[\w./+-]+", raw):
+        return template.replace("Exec=layout-switcher ", f"Exec={raw} ")
     return template.replace("Exec=layout-switcher ", f'Exec="{quoted}" ')
 
 
@@ -238,7 +241,8 @@ def apply(action, home, lib):
                 f"Существующая команда не принадлежит установщику — {link}")
     if os.path.lexists(menu):
         regular(menu)
-        require(lib.exists() and menu.read_text() == desktop(lib, lib / NAME),
+        require(lib.exists() and menu.read_text() in (
+                    desktop(lib, lib / NAME), desktop(lib, lib / NAME, force_quote=True)),
                 f"Существующий пункт меню не принадлежит установщику — {menu}")
     if action == "install":
         require(cli(PACKAGE / NAME, "--version") == BRAND + " " + info["version"],
@@ -255,7 +259,7 @@ def apply(action, home, lib):
     if os.path.lexists(autostart):
         regular(autostart)
         lines = autostart.read_text().splitlines()
-        expected = next(s for s in desktop(PACKAGE, lib / NAME).splitlines() if s.startswith("Exec="))
+        expected = next(s for s in desktop(PACKAGE, lib / NAME, force_quote=True).splitlines() if s.startswith("Exec="))
         require(lib.exists() and "X-Layout-Switcher-Managed=true" in lines
                 and expected.removesuffix(" show") + " --autostart" in lines,
                 f"Проверьте стороннюю запись автозапуска — {autostart}")

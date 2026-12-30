@@ -206,8 +206,9 @@ def exercise(env, current, previous, gui):
     run("desktop-file-validate", menu)
     if "[Desktop Action Share]" in (current / DESKTOP).read_text():
         check("Actions=Share;" in menu.read_text() and "[Desktop Action Share]" in menu.read_text()
-              and sum(line.startswith('Exec="') and line.endswith('" share') and str(lib / NAME) in line
-                      for line in menu.read_text().splitlines()) == 1, "Не подключено действие Share")
+              and menu.read_text().splitlines().count(
+                  next(line for line in menu.read_text().splitlines() if line.startswith("Exec="))
+                  .removesuffix(" show") + " share") == 1, "Не подключено действие Share")
         check(run(cli, "get", "diary-on-copy") == "false", "Запись при копировании включилась сама")
     check((profile / "config.json").read_bytes() == before and login.is_file(),
           "Обновление изменило профиль")
@@ -335,6 +336,25 @@ def main():
             check_deb(args.deb.resolve(), bundle, root / "deb")
         previous = unpack(args.previous.resolve(), root / "old") if args.previous else bundle
         exercise(env, bundle, previous, False)
+        # Exercise 0.6.5's quoted Exec upgrade and Superlight's basename lookup
+        # with a simple path as well as the spaced home above.
+        with tempfile.TemporaryDirectory(prefix="layout-home-") as plain:
+            simple = dict(env, HOME=plain, XDG_DATA_HOME=plain + "/.local/share")
+            menu = Path(simple["XDG_DATA_HOME"]) / "applications" / DESKTOP
+            for source in (previous, bundle):
+                sp.run([sys.executable, "-B", source / "install.py", "install"],
+                       env=simple, check=True, capture_output=True, timeout=15)
+            executable = sp.check_output([
+                "/usr/bin/python3", "-BI", "-c",
+                "from gi.repository import Gio; import sys; "
+                "print(Gio.DesktopAppInfo.new_from_filename(sys.argv[1]).get_executable())",
+                menu], env=simple, text=True, timeout=8).strip()
+            if re.fullmatch(r"[\w./+-]+", plain):
+                check(Path(executable) == Path(plain) / ".local/lib" / NAME / NAME,
+                      "Системный монитор не найдёт приложение по Exec")
+            sp.run([sys.executable, "-B", bundle / "install.py", "uninstall"],
+                   env=simple, check=True, capture_output=True, timeout=15)
+            check(not menu.exists(), "Остался ярлык после удаления")
         if args.gui or args.cinnamon:
             isolated(root / "desktop", bundle, previous, args.cinnamon)
 

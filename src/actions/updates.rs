@@ -34,7 +34,7 @@ fn report(policy: &str, build: &str, beta: bool) -> Result<String, String> {
             .filter(|s| !s.is_empty() && *s != "(none)")
     };
     let Some(candidate) = field("Candidate:") else {
-        return Err("В локальном кэше APT нет доступной версии layout-switcher.".into());
+        return Err("В локальном кэше APT нет доступной версии RЯ Switch.".into());
     };
     let current = field("Installed:").unwrap_or(build);
     if ![candidate, current].iter().all(|v| valid_version(v)) {
@@ -129,6 +129,14 @@ mod tests {
             assert!(!report(&p, "1.0", false).unwrap().contains(v));
             assert!(report(&p, "1.0", true).unwrap().contains(v));
         }
+    }
+
+    #[test]
+    fn missing_package_uses_display_name() {
+        assert_eq!(
+            report("Candidate: (none)", "1.0", false).unwrap_err(),
+            "В локальном кэше APT нет доступной версии RЯ Switch."
+        );
     }
 
     #[test]

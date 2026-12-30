@@ -207,6 +207,8 @@ def exercise(binary, mode, theme, folder, shell=None):
         try:
             wait(active, "Запуск")
             require(Path(f"/proc/{process.pid}/exe").samefile(binary), "Чужой процесс")
+            require(Path(f"/proc/{process.pid}/comm").read_text().rstrip("\n") == "RЯ Switch",
+                    "Неверное имя процесса в системном мониторе")
             cli("show")
             time.sleep(.8)
             if wayland:

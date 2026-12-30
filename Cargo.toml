@@ -1,10 +1,10 @@
 [package]
 name = "layout-switcher"
-version = "0.6.5"
+version = "0.6.6"
 edition = "2024"
 rust-version = "1.89"
 publish = false
-description = "Переключатель раскладки RU ↔ EN для Linux"
+description = "RЯ Switch — переключатель раскладки RU ↔ EN для Linux"
 include = ["src/**", "Cargo.toml", "Cargo.lock", "README.md", "data/**", "assets/icons/hicolor/**", "assets/cover.svg"]
 
 [dependencies]
