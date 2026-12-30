@@ -56,8 +56,10 @@ def main():
             "-i", "rya.rc", "-O", "coff", "-o", "rya.o")
         flags = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-finput-charset=UTF-8",
                  "-Os", "-s", "-static", "-I", PORTS]
+        # Some MinGW-w64 versions expose Rust std's WaitOnAddress and
+        # WakeByAddress* imports only through the synchronization library.
         libs = ["librya.a", "-lkernel32", "-lntdll", "-luserenv", "-lws2_32", "-ldbghelp",
-                "-lbcrypt", "-ladvapi32"]
+                "-lbcrypt", "-ladvapi32", "-lsynchronization"]
         run(cc, *flags, PORTS / "check.c", *libs, "-o", out / "check.exe")
         run(cc, *flags, "-municode", HERE / "test-words.c", HERE / "spell.c", *libs,
             "-lole32", "-luuid", "-o", out / "test-words.exe")
