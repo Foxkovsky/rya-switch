@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 512 512">
+<title>Layout Switcher — EN ↔ RU</title>
+<defs>
+<linearGradient id="key" x2=".4" y2="1"><stop stop-color="#194251"/><stop offset="1" stop-color="#0c1523"/></linearGradient>
+</defs>
+<rect width="512" height="512" rx="120" fill="url(#key)"/>
+<defs><path id="r" fill-rule="evenodd" d="M60 305V103Q60 89 74 89H155C254 89 268 215 198 238L242 307Q250 319 236 319H190Q182 319 176 309L135 246H118V305Q118 319 104 319H74Q60 319 60 305ZM118 139V197H151C194 197 194 139 151 139Z"/>
+<path id="arrow" d="M288 121H424M391 88L424 121L391 154" fill="none" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/></defs>
+<use xlink:href="#r" fill="#70E8CB"/>
+<use xlink:href="#r" transform="translate(512 104) scale(-1 1)" fill="#FFCA80"/>
+<use xlink:href="#arrow" stroke="#FFCA80"/>
+<use xlink:href="#arrow" transform="rotate(180 256 256)" stroke="#70E8CB"/>
+</svg>

@@ -19,9 +19,11 @@
 **Где работает.** Выберите программу и способ подключения. Обычные окна сохраняют привычное поведение. В Firefox выбирается одно поле, в Writer один документ. [Результаты для пяти приложений](docs/applications.md).
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/beta-dark.png">
-  <img src="docs/screenshots/beta-light.png" alt="Окно Layout Switcher 0.3.0 с предпросмотром исправления ghbdtn → привет" width="794">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/brand-overview-dark.png">
+  <img src="docs/screenshots/brand-overview-light.png" alt="Окно Layout Switcher в Cinnamon с логотипом R и Я" width="794">
 </picture>
+
+[Значки и состояния трея](docs/branding.md) · [Настройки](docs/screenshots/brand-settings-light.png) · [Профиль](docs/screenshots/brand-profile-dark.png)
 
 ## Быстрый старт
 

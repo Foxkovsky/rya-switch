@@ -87,9 +87,9 @@ impl View {
     pub unsafe fn new() -> Self {
         css(include_str!("style.css"));
         let window = gtk_window_new(0);
+        crate::brand::titlebar(window);
         gtk_window_set_title(window, c"Layout Switcher".as_ptr());
         gtk_window_set_default_size(window, 794, 554);
-        gtk_window_set_icon_name(window, c"input-keyboard".as_ptr());
         gtk_window_set_position(window, 1);
         gtk_widget_add_events(window, 1 << 16); // GDK_PROPERTY_CHANGE_MASK
         close_to_tray(window);
@@ -108,14 +108,6 @@ impl View {
         mark(sidebar, "side", true);
         let side = pack(sidebar, gtk_box_new(1, 5), true);
         gtk_container_set_border_width(side, 12);
-        let badge = row(side, 9);
-        gtk_container_set_border_width(badge, 6);
-        pack(
-            badge,
-            gtk_image_new_from_icon_name(c"input-keyboard-symbolic".as_ptr(), 3),
-            false,
-        );
-        label(badge, "Layout Switcher", "section", true);
         let right = pack(root, gtk_box_new(1, 0), true);
         let stack = pack(right, gtk_stack_new(), true);
         gtk_stack_set_homogeneous(stack, 0);
@@ -179,13 +171,16 @@ impl View {
             pages["settings"],
             "Короткие нажатия и Caps Lock действуют в подключённых полях GTK 3. Системные клавиши вне редактора работают как обычно.",
         );
-        hint(
-            pages["profile"],
-            &format!(
-                "Layout Switcher {}   ·   Проверка версии по локальным данным APT",
-                env!("CARGO_PKG_VERSION")
-            ),
+        let about = row(pages["profile"], 12);
+        pack(about, crate::brand::image(48), false);
+        let details = pack(about, gtk_box_new(1, 4), true);
+        label(
+            details,
+            concat!("Layout Switcher ", env!("CARGO_PKG_VERSION")),
+            "section",
+            false,
         );
+        hint(details, "Проверка версии по локальным данным APT");
         let search = pages["search"];
         let query = entry(row(search, 0), "Введите запрос");
         on(query, "changed", "query");

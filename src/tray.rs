@@ -1,4 +1,5 @@
 //! GTK 3 desktop integration. All objects in Tray belong to the GTK main context.
+mod icon;
 mod layer;
 mod sni;
 mod sound;
@@ -30,6 +31,7 @@ type Str = *const c_char;
 #[link(name = "libgtk-3.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
     fn gtk_status_icon_new() -> Ptr;
+    fn gtk_status_icon_get_size(icon: Ptr) -> i32;
     fn gtk_status_icon_is_embedded(icon: Ptr) -> i32;
     fn gtk_status_icon_set_visible(icon: Ptr, visible: i32);
     fn gtk_status_icon_set_from_pixbuf(icon: Ptr, pixbuf: Ptr);
@@ -163,90 +165,6 @@ impl State {
             _ => self.layout,
         }
     }
-
-    // RGBA, 32 × 32. The bottom row distinguishes run/pause and manual/automatic
-    // independently of color. No reliance on a font on the panel host.
-    fn pixels(self) -> [u8; 4096] {
-        let mut bytes = [0; 4096];
-        let white = [247, 250, 255, 255];
-        let ink = [20, 41, 59, 255];
-        let accent = if self.paused {
-            [255, 184, 100, 255]
-        } else {
-            [104, 235, 201, 255]
-        };
-        let letters = match self.layout {
-            "RU" => [[30, 17, 17, 30, 20, 18, 17], [17, 17, 17, 17, 17, 17, 14]],
-            "EN" => [[31, 16, 16, 30, 16, 16, 31], [17, 25, 25, 21, 19, 19, 17]],
-            _ => [[0, 0, 0, 31, 0, 0, 0]; 2],
-        };
-        for y in 0usize..32 {
-            for x in 0usize..32 {
-                if x.min(31 - x) + y.min(31 - y) < 3 {
-                    continue;
-                }
-                let mut color = ink;
-                if (3..=28).contains(&x) && (3..17).contains(&y) {
-                    let (u, v) = (x - 3, y - 3);
-                    let red = [213, 51, 60, 255];
-                    let blue = [39, 88, 175, 255];
-                    color = match (self.flags, self.layout) {
-                        (true, "RU") => [white, blue, red][v * 3 / 14],
-                        (true, "EN") if self.british => {
-                            let axis = (2 * u).abs_diff(25).min((2 * v).abs_diff(13));
-                            let diagonal = (u * 13)
-                                .abs_diff(v * 25)
-                                .min((u * 13).abs_diff((13 - v) * 25));
-                            if axis <= 1 || (axis > 3 && diagonal <= 9) {
-                                red
-                            } else if axis <= 3 || diagonal <= 26 {
-                                white
-                            } else {
-                                blue
-                            }
-                        }
-                        (true, "EN") if v < 8 && u < 11 => {
-                            if u % 3 == 2 && v % 3 == 2 {
-                                white
-                            } else {
-                                blue
-                            }
-                        }
-                        (true, "EN") => {
-                            if v % 2 == 0 {
-                                red
-                            } else {
-                                white
-                            }
-                        }
-                        _ if u % 14 < 10 && letters[u / 14][v / 2] & (16 >> (u % 14 / 2)) != 0 => {
-                            white
-                        }
-                        _ => ink,
-                    }
-                } else if (20..29).contains(&y) {
-                    let row = y - 20;
-                    let play = if self.paused {
-                        (4..7).contains(&x) || (9..12).contains(&x)
-                    } else {
-                        (4..=12 - row.abs_diff(4) * 2).contains(&x)
-                    };
-                    let mode = if self.auto {
-                        (19..28).contains(&x)
-                            && (row == 4 || x == 23 || x - 19 == row || 27 - x == row)
-                    } else {
-                        (19..28).contains(&x) && (23..26).contains(&y)
-                    };
-                    if play || mode {
-                        color = accent;
-                    }
-                }
-                let pos = 4 * (y * 32 + x);
-                bytes[pos..pos + 4].copy_from_slice(&color);
-            }
-        }
-        bytes
-    }
 }
 
 #[derive(Default)]
@@ -280,6 +198,32 @@ unsafe extern "C" fn activated(_: Ptr, ptr: Ptr) {
     let hook = unsafe { &*ptr.cast::<Hook>() };
     hook.shared
         .push(hook.shared.state.get().menu()[hook.item].0);
+}
+unsafe fn set_pixbuf(icon: Ptr, requested: i32, state: State) {
+    // GTK scales oversized images down when a panel uses a non-standard size.
+    let requested = if requested > 0 {
+        requested as usize
+    } else {
+        24
+    };
+    let n = icon::SIZES
+        .into_iter()
+        .find(|&n| n >= requested)
+        .unwrap_or(64);
+    let rgba = state.pixels(n);
+    let n = n as i32;
+    unsafe {
+        let bytes = g_bytes_new(rgba.as_ptr(), rgba.len());
+        let image = gdk_pixbuf_new_from_bytes(bytes, 0, 1, 8, n, n, 4 * n);
+        gtk_status_icon_set_from_pixbuf(icon, image);
+        g_object_unref(image);
+        g_bytes_unref(bytes);
+    }
+}
+unsafe extern "C" fn resized(icon: Ptr, size: i32, ptr: Ptr) -> i32 {
+    let hook = unsafe { &*ptr.cast::<Hook>() };
+    unsafe { set_pixbuf(icon, size, hook.shared.state.get()) };
+    1
 }
 unsafe extern "C" fn popup(icon: Ptr, button: u32, time: u32, ptr: Ptr) {
     let hook = unsafe { &*ptr.cast::<Hook>() };
@@ -389,6 +333,7 @@ impl Tray {
             {
                 let icon = gtk_status_icon_new();
                 hook(icon, c"activate", activated as Ptr, 0);
+                hook(icon, c"size-changed", resized as Ptr, 0);
                 hook(icon, c"popup-menu", popup as Ptr, 0);
                 icon
             } else {
@@ -503,12 +448,8 @@ impl Tray {
             }
             let title = CString::new(state.title()).unwrap();
             if !self.icon.is_null() {
-                let bytes = g_bytes_new(state.pixels().as_ptr(), 4096);
-                let image = gdk_pixbuf_new_from_bytes(bytes, 0, 1, 8, 32, 32, 128);
-                gtk_status_icon_set_from_pixbuf(self.icon, image);
+                set_pixbuf(self.icon, gtk_status_icon_get_size(self.icon), state);
                 gtk_status_icon_set_tooltip_text(self.icon, title.as_ptr());
-                g_object_unref(image);
-                g_bytes_unref(bytes);
             }
             let symbol = if paused { "Ⅱ" } else { "▶" };
             let mode = if state.auto { "✳" } else { "−" };
@@ -562,7 +503,7 @@ mod tests {
             ..us
         };
         assert_eq!((us.glyph(), gb.glyph()), ("🇺🇸", "🇬🇧"));
-        assert_ne!(us.pixels(), gb.pixels());
+        assert_ne!(us.pixels(32), gb.pixels(32));
     }
 
     #[test]
@@ -580,7 +521,7 @@ mod tests {
                             ..State::default()
                         };
                         let mask = s
-                            .pixels()
+                            .pixels(32)
                             .as_chunks::<4>()
                             .0
                             .iter()

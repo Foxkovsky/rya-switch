@@ -20,10 +20,8 @@ import uuid
 
 NAME = "layout-switcher"
 DESKTOP = NAME + ".desktop"
-FILES = {NAME, "liblayout_switcher.so", "build.json", DESKTOP, "install.md", "install.py"}
-
-
-ASSETS = set(runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/install.py"))["ASSETS"])
+INSTALLER = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/install.py"))
+ICONS = INSTALLER["ICONS"]
 
 
 def check(ok, message):
@@ -31,27 +29,46 @@ def check(ok, message):
         raise ValueError(message)
 
 
-def unpack(archive, directory):
+def verified_digest(archive):
     with archive.open("rb") as stream:
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     check(Path(str(archive) + ".sha256").read_text().strip() == digest + "  " + archive.name,
           "Не совпадает SHA-256 или имя архива")
+    return digest
+
+
+def unpack(archive, directory):
+    digest = verified_digest(archive)
     stem = archive.name.removesuffix(".tar.gz")
     check(re.fullmatch(r"layout-switcher-\d+\.\d+\.\d+-[a-f0-9]{12}-linux-x86_64", stem),
           "Неверное имя пакета")
     with tarfile.open(archive, "r:gz") as tar:
         entries = {m.name for m in tar}
         check(len(tar.getmembers()) == len(entries)
-              and entries in [{stem + "/" + name for name in files} for files in (FILES, FILES | ASSETS)]
+              and entries in [{stem + "/" + name for name in (*files, "build.json")}
+                              for files in INSTALLER["FORMATS"].values()]
               and all(m.isfile() and m.size <= 64 * 1024 * 1024 for m in tar),
               "Неожиданный состав пакета")
         tar.extractall(directory, filter="data")
     bundle = directory / stem
-    info = json.loads((bundle / "build.json").read_bytes())
+    info = INSTALLER["verify"](bundle)
     check(stem == f"{NAME}-{info['version']}-{info['commit'][:12]}-linux-x86_64",
           "Версия или коммит не совпадают с именем файла")
     print(f"{info['version']}  {info['commit']}  SHA-256 {digest}")
     return bundle
+
+
+def check_deb(deb, bundle, directory):
+    digest = verified_digest(deb)
+    sp.run(["dpkg-deb", "--extract", deb, directory], check=True, timeout=30)
+    share = directory / "usr/share"
+    icons = ICONS if (bundle / "icons").is_dir() else ()
+    for path, source in [(share / "applications" / DESKTOP, bundle / DESKTOP),
+                         (share / "doc" / NAME / "build.json", bundle / "build.json"),
+                         *((share / name, bundle / name) for name in icons)]:
+        check(path.resolve() == path and path.is_file() and path.read_bytes() == source.read_bytes(),
+              f"Содержимое DEB отличается от архива — {path}")
+    print(f"DEB — запись меню и {len(icons)} значков hicolor, SHA-256 {digest}")
 
 
 def exercise(env, current, previous, gui):
@@ -63,6 +80,7 @@ def exercise(env, current, previous, gui):
     cli = home / ".local/bin" / NAME
     lib = home / ".local/lib" / NAME
     menu = data / "applications" / DESKTOP
+    icons = [data / name for name in ICONS] if (current / "icons").is_dir() else []
     expected_version = json.loads((current / "build.json").read_bytes())["version"]
 
     def run(*cmd, expect=True, text=""):
@@ -72,6 +90,23 @@ def exercise(env, current, previous, gui):
 
     def setup(action, bundle=current, **kwargs):
         run(sys.executable, "-B", bundle / "install.py", action, **kwargs)
+
+    def check_icons(bundle):
+        if not (bundle / "icons").exists():
+            check(not any(os.path.lexists(p) for p in icons), "Значки у старого пакета")
+            return
+        check(f"Icon={NAME}" in menu.read_text().splitlines(), "Не задан значок в меню")
+        for name in ICONS:
+            path = data / name
+            check(path.is_symlink() and not path.readlink().is_absolute()
+                  and path.resolve() == lib / name and path.read_bytes() == (bundle / name).read_bytes(),
+                  f"Не зарегистрирован значок — {path}")
+        if gui:
+            found = run("/usr/bin/python3", "-B", "-c",
+                        "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk; "
+                        "print(Gtk.IconTheme.get_default().lookup_icon('layout-switcher',48,0).get_filename())")
+            check(Path(found).resolve() in [lib / name for name in ICONS],
+                  f"GTK выбрал другой значок — {found}")
 
     def first_start():
         check(cli.resolve() == lib / NAME and (lib / "liblayout_switcher.so").is_file(),
@@ -108,7 +143,7 @@ def exercise(env, current, previous, gui):
         raise ValueError("Пункт меню не открыл окно")
 
     if not gui:
-        for collision in (cli, menu):
+        for collision in (cli, menu, *icons[-1:]):
             collision.parent.mkdir(parents=True, exist_ok=True)
             collision.write_text("foreign")
             setup("install", expect=False)
@@ -116,6 +151,7 @@ def exercise(env, current, previous, gui):
             collision.unlink()
     setup("install", previous)
     first_start()
+    check_icons(previous)
     if gui:
         launch()
     run(cli, "put", "rules", "example", "keep")
@@ -123,7 +159,23 @@ def exercise(env, current, previous, gui):
     before = (profile / "config.json").read_bytes()
     check(login.is_file(), "Нет записи автозапуска")
     setup("install")
+    check_icons(current)
+    if icons and not gui:
+        # A foreign link replaces one icon. Both removal and update must stop before any changes.
+        foreign = icons[-1].with_name("other.svg")
+        foreign.write_text("foreign")
+        icons[-1].unlink()
+        icons[-1].symlink_to(foreign)
+        for action in ("install", "uninstall", "purge"):
+            setup(action, expect=False)
+            check(icons[-1].readlink() == foreign and foreign.read_text() == "foreign"
+                  and cli.is_file() and menu.is_file() and icons[0].is_file(), "Затёрт чужой значок")
+        icons[-1].unlink()
+        setup("install")
+        check_icons(current)
+        print(f"Регистрация и восстановление {len(icons)} значков hicolor, защита чужих файлов — успешно")
     check(run(cli, "--version") == "Layout Switcher " + expected_version, "Старая версия")
+    run("desktop-file-validate", menu)
     check((profile / "config.json").read_bytes() == before and login.is_file(),
           "Обновление изменило профиль")
     check(run(cli, "status") == "Остановлен", "Старый процесс остался после обновления")
@@ -169,7 +221,7 @@ def exercise(env, current, previous, gui):
     if managed:
         check(not registration.exists() and not (extensions / "code").is_symlink()
               and (extensions / "other").read_text() == "keep", "Ошибка отключения клиентов")
-    check(not any(os.path.lexists(p) for p in (cli, lib, menu, login)), "Файлы программы остались")
+    check(not any(os.path.lexists(p) for p in (cli, lib, menu, login, *icons)), "Файлы программы остались")
     check(run(current / NAME, "status") == "Остановлен", "Процесс остался после удаления")
     check(json.loads(run(current / NAME, "list", "rules")) == {"example": "keep"},
           "Обычное удаление повредило профиль")
@@ -181,11 +233,14 @@ def exercise(env, current, previous, gui):
     check(not profile.exists(), "После очистки остались данные")
     setup("install")
     first_start()
+    check_icons(current)
     if gui:
         launch()
     setup("purge")
-    check(not any(os.path.lexists(p) for p in (cli, lib, menu, login, profile)),
+    check(not any(os.path.lexists(p) for p in (cli, lib, menu, login, profile, *icons)),
           "Остатки после повторной установки")
+    if icons and not gui:
+        check(foreign.read_text() == "foreign", "Удалён соседний значок")
     print("Удаление, очистка и повторная чистая установка — успешно")
 
 
@@ -216,6 +271,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path)
     parser.add_argument("--previous", type=Path, help="Старая версия для обновления")
+    parser.add_argument("--deb", type=Path, help="Сверить меню и значки DEB с архивом без установки")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--cinnamon", action="store_true", help="Проверить меню на Cinnamon Wayland")
     group.add_argument("--gui", action="store_true", help="Дополнительно проверить меню на X11")
@@ -232,6 +288,8 @@ def main():
             folder.mkdir(mode=0o700)
             env[key] = str(folder)
         bundle = unpack(args.archive.resolve(), root / "new")
+        if args.deb:
+            check_deb(args.deb.resolve(), bundle, root / "deb")
         previous = unpack(args.previous.resolve(), root / "old") if args.previous else bundle
         exercise(env, bundle, previous, False)
         if args.gui or args.cinnamon:

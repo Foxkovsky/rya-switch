@@ -56,9 +56,11 @@ pub fn serve() -> Result<(), String> {
     // The address of the state is stable until gtk_main returns. No other thread
     // touches widgets or enters the timeout callback.
     unsafe {
+        crate::brand::identify();
         if gtk_init_check(ptr::null_mut(), ptr::null_mut()) == 0 {
             return Err("GTK не удалось подключиться к дисплею".into());
         }
+        crate::brand::install_defaults();
         let mut d = Box::new(Desktop {
             socket,
             view: View::new(),

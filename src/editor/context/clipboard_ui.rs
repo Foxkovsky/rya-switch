@@ -34,6 +34,7 @@ struct Dialog {
 impl Dialog {
     unsafe fn new(target: &Target, title: &str, message: &str, accept: Option<&str>) -> Self {
         let widget = g_object_ref_sink(gtk_dialog_new());
+        crate::brand::dialog_icon(widget);
         gtk_window_set_transient_for(widget, gtk_widget_get_toplevel(target.view));
         gtk_window_set_destroy_with_parent(widget, 1);
         gtk_window_set_title(widget, c(title).as_ptr());

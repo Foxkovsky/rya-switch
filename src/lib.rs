@@ -1,5 +1,6 @@
 //! Linux desktop controller. GTK is initialised only in the graphical process.
 mod actions;
+mod brand;
 mod bridge;
 mod cinnamon;
 mod clients;

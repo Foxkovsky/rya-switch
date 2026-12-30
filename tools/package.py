@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess as sp
 import sys
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 NAME = "layout-switcher"
 PROGRAMS = (NAME, "liblayout_switcher.so")
 DESKTOP = NAME + ".desktop"
+ICONS = runpy.run_path(str(ROOT / "packaging/install.py"))["ICONS"]
 
 
 def output(*args):
@@ -33,9 +35,12 @@ def checksum(path):
 def snapshot(source, commit):
     # Only the release inputs. Neither the worktree nor the test corpus is copied.
     archive = source.parent / "source.tar"
+    # Older commits predate the application icon.
+    icons = ["assets/icons/hicolor"] if output(
+        "git", "ls-tree", "-d", commit, "--", "assets/icons/hicolor") else []
     sp.run(["git", "archive", "--format=tar", "--output", archive, commit, "--",
             "Cargo.toml", "Cargo.lock", "src", "data/" + DESKTOP, "packaging/install.py",
-            "docs/install.md"], cwd=ROOT, check=True)
+            "docs/install.md", *icons], cwd=ROOT, check=True)
     with tarfile.open(archive) as tar:
         if any(not (m.isfile() or m.isdir()) for m in tar):
             raise ValueError("Исходники содержат ссылки или специальные файлы")
@@ -65,8 +70,11 @@ def metadata(folder, version, commit, epoch):
             raise ValueError(f"{program} содержит путь к домашней папке сборщика")
     if not versions or not libraries:
         raise ValueError("Не удалось определить зависимости ELF")
+    format_id = 2 if (folder / "integrations").exists() else 1
+    if (folder / "icons").exists():
+        format_id = 3
     return {
-        "package": NAME, "format": 2 if (folder / "integrations").exists() else 1, "version": version, "commit": commit,
+        "package": NAME, "format": format_id, "version": version, "commit": commit,
         "commit_utc": dt.datetime.fromtimestamp(epoch, dt.timezone.utc).isoformat(),
         "compiler": output("rustc", "--version"), "target": "x86_64-unknown-linux-gnu",
         "glibc": ".".join(map(str, max(versions))), "libraries": sorted(libraries),
@@ -103,6 +111,8 @@ def deb(folder, dest, info, env):
         shutil.copyfile(folder / name, lib / name).chmod(0o755)
     if (folder / "integrations").is_dir():
         shutil.copytree(folder / "integrations", lib / "integrations")
+    if (folder / "icons").is_dir():
+        shutil.copytree(folder / "icons", share / "icons")
     (tree / "usr/bin" / NAME).symlink_to("../lib/layout-switcher/layout-switcher")
     shutil.copyfile(folder / DESKTOP, share / "applications" / DESKTOP)
     for name in ("install.md", "build.json"):
@@ -114,7 +124,7 @@ Architecture: amd64
 Maintainer: Layout Switcher <build@layout-switcher.invalid>
 Section: utils
 Priority: optional
-Depends: libc6 (>= {info['glibc']}), libgcc-s1, libgtk-3-0t64, libgdk-pixbuf-2.0-0, libglib2.0-0t64, libx11-6, libsodium23, glycin-loaders, libhunspell-1.7-0, hunspell-ru, hunspell-en-us
+Depends: libc6 (>= {info['glibc']}), libgcc-s1, libgtk-3-0t64, libcairo2, libgdk-pixbuf-2.0-0, libglib2.0-0t64, libx11-6, libsodium23, glycin-loaders, libhunspell-1.7-0, hunspell-ru, hunspell-en-us, hicolor-icon-theme
 Recommends: libgtk-layer-shell0, xdg-utils, libnotify-bin, sound-theme-freedesktop, pulseaudio-utils | pipewire-bin
 X-Git-Commit: {info['commit']}
 Description: Russian and English keyboard layout switcher with GTK 3 controls
@@ -151,6 +161,10 @@ def package(out, ref, with_deb):
             shutil.copyfile(source / path, folder / Path(path).name)
         if (source / "src/integrations").is_dir():
             shutil.copytree(source / "src/integrations", folder / "integrations")
+        if f"Icon={NAME}" in (folder / DESKTOP).read_text().splitlines():
+            for icon in ICONS:
+                (folder / icon).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source / "assets" / icon, folder / icon)
         info = metadata(folder, version, commit, epoch)
         (folder / "build.json").write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")
         files = [work / (name + ".tar.gz")]

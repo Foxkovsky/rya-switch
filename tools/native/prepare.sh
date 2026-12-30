@@ -56,9 +56,11 @@ if [[ ${2:-} == --app ]]; then
     cp /etc/libreoffice/{psprint.conf,soffice.sh,sofficerc} rd/files/etc/libreoffice/
     cp /etc/libreoffice/registry/main.xcd rd/files/etc/libreoffice/registry/
 fi
-if [[ -d "$package/integrations" ]]; then
-    cp -R "$package/integrations" rd/files/test/package/
-fi
+for directory in integrations icons; do
+    if [[ -d "$package/$directory" ]]; then
+        cp -R "$package/$directory" rd/files/test/package/
+    fi
+done
 install -m 755 "$src/init" rd/init
 cp "$src"/{start,guest.py} rd/files/test/
 install -m 755 "$package"/{liblayout_switcher.so,layout-switcher} rd/files/test/package/

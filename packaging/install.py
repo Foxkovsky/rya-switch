@@ -20,7 +20,10 @@ BASE = (NAME, "liblayout_switcher.so", DESKTOP, "install.py", "install.md")
 ASSETS = ("integrations/code/package.json", "integrations/code/extension.js",
           "integrations/terminal.bash", "integrations/writer.py", "integrations/firefox/manifest.json",
           "integrations/firefox/background.js", "integrations/firefox/field.js")
-FILES = BASE + ASSETS
+ICONS = tuple(f"icons/hicolor/{size}x{size}/apps/{NAME}.png"
+              for size in (16, 22, 24, 32, 48, 64, 128, 256, 512)) + (
+                  f"icons/hicolor/scalable/apps/{NAME}.svg",)
+FORMATS = {1: BASE, 2: BASE + ASSETS, 3: BASE + ASSETS + ICONS}
 PACKAGE = Path(__file__).resolve().parent
 
 
@@ -37,11 +40,11 @@ def regular(path):
 def verify(folder):
     regular(folder / MANIFEST)
     info = json.loads((folder / MANIFEST).read_bytes())
-    require(info["package"] == NAME and info["format"] in (1, 2)
+    require(info["package"] == NAME and info["format"] in FORMATS
             and info["target"] == "x86_64-unknown-linux-gnu"
             and re.fullmatch("[a-f0-9]{40,64}", info["commit"]),
             "Неизвестный формат пакета")
-    files = BASE if info["format"] == 1 else FILES
+    files = FORMATS[info["format"]]
     require(set(info["sha256"]) == set(files), "Неверный перечень файлов")
     expected = {Path(item) for item in (*files, MANIFEST)}
     expected.update(parent for name in files for parent in Path(name).parents if parent != Path("."))
@@ -55,6 +58,9 @@ def verify(folder):
         with path.open("rb") as stream:
             require(hashlib.file_digest(stream, "sha256").hexdigest() == info["sha256"][name],
                     f"Файл изменён — {path}")
+    if info["format"] >= 3:
+        require(f"Icon={NAME}" in (folder / DESKTOP).read_text().splitlines(),
+                "Неверное имя значка в меню")
     return info
 
 
@@ -112,40 +118,73 @@ def purge(profile):
         print(f"Оставлены посторонние файлы в {profile}")
 
 
-def install(lib, link, menu):
+def icon_links(lib, data, owned):
+    # Keep one verified copy in lib. A matching filename alone never proves ownership.
+    links = {}
+    for name in ICONS:
+        path = data / name
+        require(path.parent.resolve() == path.parent, f"Ссылка в пути значка — {path}")
+        target = Path(os.path.relpath(lib / name, path.parent))
+        if os.path.lexists(path):
+            require(owned and path.is_symlink() and path.readlink() == target,
+                    f"Существующий значок не принадлежит установщику — {path}")
+        links[path] = target
+    return links
+
+
+def remove_link(path, target):
+    # The user or another installer may have changed a link while we waited for stop().
+    require(path.parent.resolve() == path.parent, f"Ссылка в пути — {path}")
+    if os.path.lexists(path):
+        require(path.is_symlink() and path.readlink() == target,
+                f"Изменилась ссылка — {path}")
+        path.unlink()
+
+
+def install(lib, link, menu, files, icons):
     # Stage on the same filesystem as each destination. Undo partial publication.
     text = desktop(PACKAGE, lib / NAME)
     link.parent.mkdir(parents=True, exist_ok=True)
     menu.parent.mkdir(parents=True, exist_ok=True)
+    for path in icons:
+        path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=lib.parent) as tmp_lib, \
             tempfile.TemporaryDirectory(dir=menu.parent) as tmp_menu:
         staging = Path(tmp_lib) / "new"
         previous = Path(tmp_lib) / "previous"
         staging.mkdir()
-        for name in (*FILES, MANIFEST):
+        for name in (*files, MANIFEST):
             (staging / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(PACKAGE / name, staging / name)
         (staging / NAME).chmod(0o755)
         verify(staging)
         staged_menu = Path(tmp_menu) / DESKTOP
         staged_menu.write_text(text)
+        created = []
         if lib.exists():
             stop(lib / NAME)
             lib.rename(previous)
-        installed = linked = False
+        installed = False
         try:
             staging.rename(lib)
             installed = True
-            if not link.is_symlink():
-                link.symlink_to(lib / NAME)
-                linked = True
+            for path, target in {link: lib / NAME, **icons}.items():
+                if not path.is_symlink():
+                    path.symlink_to(target)
+                    created.append((path, target))
+                elif path.readlink() != target:
+                    raise OSError(f"Изменилась ссылка — {path}")
+            if icons:
+                # Invalidate any existing theme cache, without rebuilding shared data.
+                os.utime(menu.parent.parent / "icons/hicolor", follow_symlinks=False)
             if menu.exists():
                 staged_menu.replace(menu)
             else:
                 os.link(staged_menu, menu)
         except OSError:
-            if linked:
-                link.unlink()
+            for path, target in reversed(created):
+                if path.parent.resolve() == path.parent and path.is_symlink() and path.readlink() == target:
+                    path.unlink()
             if installed:
                 lib.rename(staging)
             if previous.exists():
@@ -183,8 +222,11 @@ def apply(action, home, lib):
     for path in (lib, link.parent, menu.parent, profile, autostart.parent):
         require(path.resolve() == path, f"Нужен абсолютный путь без символических ссылок — {path}")
     info = verify(PACKAGE)
-    if lib.exists():
-        installed = verify(lib)
+    installed = verify(lib) if lib.exists() else None
+    owned = installed is not None and installed["format"] >= 3
+    icons = {}
+    if owned or (action == "install" and info["format"] >= 3):
+        icons = icon_links(lib, data, owned)
     if os.path.lexists(link):
         require(lib.exists() and link.is_symlink() and link.readlink() == lib / NAME,
                 f"Существующая команда не принадлежит установщику — {link}")
@@ -195,7 +237,8 @@ def apply(action, home, lib):
     if action == "install":
         require(cli(PACKAGE / NAME, "--version") == "Layout Switcher " + info["version"],
                 "Версия программы не соответствует пакету")
-        install(lib, link, menu)
+        require(not owned or info["format"] >= 3, "Сначала удалите более новую версию")
+        install(lib, link, menu, FORMATS[info["format"]], icons)
         print(f"Установлен Layout Switcher {info['version']} ({info['commit'][:12]})")
         print(f"Команда запуска — {link} show")
         return
@@ -214,9 +257,14 @@ def apply(action, home, lib):
     if autostart.exists() or cli(binary, "get", "autostart") == "true":
         cli(binary, "reset", "autostart")
     if lib.exists():
-        if installed["format"] == 2:
+        if installed["format"] >= 2:
             detach_clients(home, data, lib)
-        link.unlink(missing_ok=True)
+        if icons:
+            for path, target in icon_links(lib, data, owned).items():
+                remove_link(path, target)
+        if icons and (data / "icons/hicolor").is_dir():
+            os.utime(data / "icons/hicolor", follow_symlinks=False)
+        remove_link(link, lib / NAME)
         menu.unlink(missing_ok=True)
         names = installed["sha256"]
         directories = {parent for name in names for parent in Path(name).parents if parent != Path(".")}

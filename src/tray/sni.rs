@@ -117,7 +117,7 @@ unsafe extern "C" {
     fn g_variant_get_int32(value: Ptr) -> i32;
     fn g_variant_get_string(value: Ptr, len: Ptr) -> Str;
     fn g_variant_new_from_bytes(kind: Str, bytes: Ptr, trusted: i32) -> Ptr;
-    fn g_variant_new_tuple(children: *const Ptr, count: usize) -> Ptr;
+    fn g_variant_new(format: Str, ...) -> Ptr;
     fn g_variant_new_array(kind: Str, children: *const Ptr, count: usize) -> Ptr;
     fn g_variant_unref(value: Ptr);
     fn g_variant_take_ref(value: Ptr) -> Ptr;
@@ -129,19 +129,26 @@ fn variant(text: &str) -> Ptr {
     let source = CString::new(text).unwrap();
     unsafe { g_variant_parse(null(), source.as_ptr(), null(), null_mut(), null_mut()) }
 }
-unsafe fn icon(state: State) -> Ptr {
-    let mut pixels = state.pixels();
-    for px in pixels.as_chunks_mut::<4>().0 {
-        px.rotate_right(1);
-    } // SNI is ARGB.
+// The returned floating reference is consumed by the enclosing GVariant.
+unsafe fn image_bytes(pixels: &[u8]) -> Ptr {
     unsafe {
         let bytes = g_bytes_new(pixels.as_ptr(), pixels.len());
         let data = g_variant_new_from_bytes(c"ay".as_ptr(), bytes, 1);
         g_bytes_unref(bytes);
-        let side = variant("32");
-        let tuple = g_variant_new_tuple([side, side, data].as_ptr(), 3);
-        g_variant_unref(side);
-        g_variant_take_ref(g_variant_new_array(null(), &tuple, 1))
+        data
+    }
+}
+unsafe fn icon(state: State) -> Ptr {
+    unsafe {
+        let sizes = icon::SIZES.map(|size| {
+            let mut pixels = state.pixels(size);
+            for px in pixels.as_chunks_mut::<4>().0 {
+                px.rotate_right(1); // SNI expects network-order ARGB.
+            }
+            let n = size as i32;
+            g_variant_new(c"(ii@ay)".as_ptr(), n, n, image_bytes(&pixels))
+        });
+        g_variant_take_ref(g_variant_new_array(null(), sizes.as_ptr(), sizes.len()))
     }
 }
 unsafe extern "C" fn property(
@@ -164,7 +171,7 @@ unsafe extern "C" fn property(
         b"WindowId" => variant("uint32 0"),
         b"IconPixmap" => unsafe { icon(state) },
         b"ToolTip" => variant(&format!(
-            "('', @a(iiay) [], 'Layout Switcher', '{}')",
+            "('layout-switcher', @a(iiay) [], 'Layout Switcher', '{}')",
             state.title()
         )),
         b"ItemIsMenu" => variant("false"),
@@ -345,9 +352,37 @@ fn notification(event: Notice) -> Ptr {
         Notice::Resumed => "Проверка ввода возобновлена",
         Notice::BadProfile => "Не удалось прочитать профиль. Сохранены последние рабочие значения.",
     };
-    variant(&format!(
-        "('Layout Switcher', uint32 0, 'input-keyboard', 'Layout Switcher', '{message}', @as [], @a{{sv}} {{}}, 2500)"
-    ))
+    let message = CString::new(message).unwrap();
+    // The notification service's image-data hint uses straight RGBA (not
+    // SNI's ARGB). Keep the app-icon name for hosts that ignore this hint.
+    unsafe {
+        let pixels = crate::brand::rgba(48);
+        let image = g_variant_new(
+            c"(iiibii@ay)".as_ptr(),
+            48,
+            48,
+            192,
+            1,
+            8,
+            4,
+            image_bytes(&pixels),
+        );
+        let hint = g_variant_new(c"{sv}".as_ptr(), c"image-data".as_ptr(), image);
+        let hints = g_variant_new_array(null(), &hint, 1);
+        let actions = g_variant_new_array(c"s".as_ptr(), null(), 0);
+        let title = c"Layout Switcher".as_ptr();
+        g_variant_take_ref(g_variant_new(
+            c"(susss@as@a{sv}i)".as_ptr(),
+            title,
+            0u32,
+            c"layout-switcher".as_ptr(),
+            title,
+            message.as_ptr(),
+            actions,
+            hints,
+            2500,
+        ))
+    }
 }
 
 unsafe extern "C" fn notified(bus: Ptr, result: Ptr, _: Ptr) {
