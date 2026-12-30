@@ -76,6 +76,8 @@ pub struct View {
     pub suggestion: P,
     pub recipient: P,
     pub list: P,
+    pub words: WordEditor,
+    other_lists: P,
     pub items: P,
     pub key: P,
     pub value: P,
@@ -85,6 +87,86 @@ pub struct View {
     buttons: Vec<(&'static str, P)>,
     pub fields: Vec<(&'static str, &'static str, P)>,
 }
+
+// Keep the draft independent of the saved-word selector. Refreshing the
+// profile or deleting a saved word must never overwrite text being typed.
+pub struct WordEditor {
+    panel: P,
+    pub input: P,
+    example: P,
+    pub items: P,
+    remove: P,
+}
+
+impl WordEditor {
+    unsafe fn new(parent: P) -> Self {
+        let panel = pack(parent, gtk_box_new(1, 10), false);
+        hint(
+            panel,
+            "Введите слово в правильной раскладке и нажмите Enter.",
+        );
+        let add = row(panel, 8);
+        let input = entry(add, "Например, rust");
+        on(input, "changed", "word-preview");
+        on(input, "activate", "learn-word");
+        mark(button(add, "Запомнить", "learn-word"), "primary", true);
+        let example = label(panel, "", "result", false);
+        gtk_label_set_ellipsize(example, 3);
+        let saved = row(panel, 8);
+        let items = pack(saved, gtk_combo_box_text_new(), true);
+        on(items, "changed", "word-pick");
+        let remove = button(saved, "Удалить", "forget-word");
+        Self {
+            panel,
+            input,
+            example,
+            items,
+            remove,
+        }
+    }
+
+    pub unsafe fn preview(&self, cfg: &Config) {
+        let input = read(self.input);
+        let text = if input.is_empty() {
+            "Пример исправления    кгые → rust".into()
+        } else {
+            match config::personal_word(&input) {
+                Ok((word, lang)) => {
+                    let (typed, _) = crate::actions::preview(cfg, &word, lang, true);
+                    format!("Клавиши    {typed} → {word}")
+                }
+                Err(message) => message,
+            }
+        };
+        set(self.example, &text);
+        gtk_widget_set_tooltip_text(self.example, c(&text).as_ptr());
+    }
+
+    pub unsafe fn pick(&self) {
+        gtk_widget_set_sensitive(self.remove, (!selected(self.items).is_empty()).into());
+    }
+
+    unsafe fn reload(&self, cfg: &Config) {
+        let old = selected(self.items);
+        let words = cfg.lists.get("words");
+        let count = words.map_or(0, |entries| entries.len());
+        gtk_combo_box_text_remove_all(self.items);
+        add_choice(self.items, "", &format!("Сохранённые слова · {count}"));
+        if let Some(entries) = words {
+            for word in entries.keys() {
+                add_choice(self.items, word, word);
+            }
+        }
+        select(self.items, "");
+        if !old.is_empty() {
+            select(self.items, &old);
+        }
+        gtk_widget_set_sensitive(self.items, (count > 0).into());
+        self.pick();
+        self.preview(cfg);
+    }
+}
+
 unsafe fn settings_group(panel: P, title: &str) -> P {
     let section = pack(panel, gtk_box_new(1, 6), false);
     label(section, title, "group-title", false);
@@ -409,15 +491,17 @@ impl View {
         for &(key, name) in config::LISTS {
             add_choice(list, key, name)
         }
-        select(list, "exceptions");
+        select(list, "words");
         on(list, "changed", "list");
-        let usage = hint(lists, "");
-        let items = pack(lists, gtk_combo_box_text_new(), false);
+        let words = WordEditor::new(lists);
+        let other_lists = pack(lists, gtk_box_new(1, 13), false);
+        let usage = hint(other_lists, "");
+        let items = pack(other_lists, gtk_combo_box_text_new(), false);
         on(items, "changed", "pick");
-        let key = entry(row(lists, 0), "Имя или сокращение");
-        let value = entry(row(lists, 0), "Значение");
+        let key = entry(row(other_lists, 0), "Имя или сокращение");
+        let value = entry(row(other_lists, 0), "Значение");
         on(value, "activate", "put");
-        let edit = row(lists, 8);
+        let edit = row(other_lists, 8);
         mark(button(edit, "Сохранить", "put"), "primary", true);
         button(edit, "Новая запись", "new");
         button(edit, "Удалить", "remove");
@@ -460,6 +544,8 @@ impl View {
             suggestion,
             recipient,
             list,
+            words,
+            other_lists,
             items,
             key,
             value,
@@ -485,6 +571,9 @@ impl View {
         if name == "home" {
             gtk_widget_grab_focus(self.sample)
         }
+        if name == "lists" && selected(self.list) == "words" {
+            gtk_entry_grab_focus_without_selecting(self.words.input)
+        }
     }
     pub unsafe fn message(&self, s: &str) {
         set(self.notice, s);
@@ -497,6 +586,14 @@ impl View {
     pub unsafe fn reload_list(&self, cfg: &Config) {
         quiet(|| {
             let list = selected(self.list);
+            if list == "words" {
+                gtk_widget_hide(self.other_lists);
+                gtk_widget_show_all(self.words.panel);
+                self.words.reload(cfg);
+                return;
+            }
+            gtk_widget_hide(self.words.panel);
+            gtk_widget_show_all(self.other_lists);
             let usage = match list.as_str() {
                 "rules" => {
                     "Слово, prefix:начало или contains:часть. Действия — keep, switch и off."
@@ -567,6 +664,8 @@ impl View {
             let name = selected(self.list);
             if prev.is_none_or(|p| p.lists.get(&name) != cfg.lists.get(&name)) {
                 self.reload_list(cfg)
+            } else if name == "words" {
+                self.words.preview(cfg);
             }
         });
     }

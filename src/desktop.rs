@@ -39,6 +39,7 @@ struct Desktop {
     view: View,
     tray: tray::Tray,
     cfg: Config,
+    changes: config::ProfileChanges,
     paused: bool,
     epoch: u64,
     quitting: bool,
@@ -55,7 +56,8 @@ struct Desktop {
 pub fn serve() -> Result<(), String> {
     let socket = ipc::listen().map_err(|e| e.to_string())?;
     crate::records::init_history_memory();
-    let cfg = Config::load()?;
+    let mut changes = config::ProfileChanges::default();
+    let cfg = changes.poll()?.unwrap_or_default();
     // The address of the state is stable until gtk_main returns. No other thread
     // touches widgets or enters the timeout callback.
     unsafe {
@@ -69,6 +71,7 @@ pub fn serve() -> Result<(), String> {
             view: View::new(),
             tray: tray::Tray::new(),
             cfg,
+            changes,
             paused: false,
             epoch: 0,
             quitting: false,
@@ -264,13 +267,15 @@ impl Desktop {
         }
     }
     unsafe fn reload(&mut self) {
-        match Config::load() {
+        match self.changes.poll() {
             Ok(cfg) => {
                 if self.invalid {
                     self.view.message("Настройки восстановлены.");
                     self.invalid = false;
                 }
-                if cfg != self.cfg {
+                if let Some(cfg) = cfg
+                    && cfg != self.cfg
+                {
                     let old = std::mem::replace(&mut self.cfg, cfg);
                     self.view.populate(&self.cfg, Some(&old));
                     self.render();
@@ -433,12 +438,13 @@ impl Desktop {
     }
     unsafe fn save(&mut self, args: &[&str]) -> Result<(), String> {
         let result = config::command(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        if let Err(e) = result {
-            self.view.populate(&self.cfg, None);
-            return Err(e);
-        }
+        let response = result.inspect_err(|_| self.view.populate(&self.cfg, None))?;
         self.reload();
-        self.view.message("Изменения сохранены");
+        self.view.message(if args.first() == Some(&"learn") {
+            &response
+        } else {
+            "Изменения сохранены"
+        });
         Ok(())
     }
     unsafe fn dispatch(&mut self, cmd: &str) {
@@ -542,13 +548,37 @@ impl Desktop {
                 quiet(|| select(v.items, ""));
                 v.reload_list(&self.cfg);
             }
+            "word-preview" => v.words.preview(&self.cfg),
+            "word-pick" => v.words.pick(),
+            "learn-word" if selected(v.list) == "words" => {
+                let (word, _) = config::personal_word(&read(v.words.input))?;
+                if self
+                    .cfg
+                    .lists
+                    .get("words")
+                    .is_some_and(|m| m.contains_key(&word))
+                {
+                    return Err(format!("«{word}» уже есть в словаре."));
+                }
+                self.save(&["learn", &word])?;
+                write(self.view.words.input, "");
+                gtk_widget_grab_focus(self.view.words.input);
+            }
+            "forget-word" if selected(v.list) == "words" => {
+                let word = selected(v.words.items);
+                if word.is_empty() {
+                    return Err("Выберите слово для удаления.".into());
+                }
+                self.save(&["remove", "words", &word])?;
+                self.view.message(&format!("Из словаря удалено «{word}»."));
+            }
             "pick" => v.pick(&self.cfg),
             "new" => {
                 select(v.items, "");
                 v.pick(&self.cfg);
                 gtk_widget_grab_focus(v.key);
             }
-            "put" | "remove" => {
+            "put" | "remove" if selected(v.list) != "words" => {
                 let (list, key, value) = (selected(v.list), read(v.key), read(v.value));
                 if cmd == "put" {
                     self.save(&["put", &list, &key, &value])?;

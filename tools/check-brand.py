@@ -112,7 +112,7 @@ def capture(folder, name):
         return rgb.crop((rgb.width // 3, 104, rgb.width // 2, rgb.height - 65)).tobytes()
 
 
-def check_tabs(shell, process, folder, suffix):
+def check_tabs(shell, process, folder, suffix, cli):
     # Run only in the nested shell created below. Confirm both the outer
     # X11 window and the focused inner Wayland client before each scroll.
     wid = sp.check_output(["xdotool", "getactivewindow"], text=True).strip()
@@ -157,6 +157,33 @@ def check_tabs(shell, process, folder, suffix):
     focus()
     require(capture(folder, "sounds-" + suffix) != end, "Не открылась вкладка звуков")
 
+    def click_at(dx, dy):
+        x, y, *_ = focus()
+        sp.run(["xdotool", "mousemove", "--window", wid, str(x + dx), str(y + dy),
+                "sleep", ".22"], check=True, timeout=3)
+        *_, px, py = focus()
+        require(abs(px - x - dx) <= 3 and abs(py - y - dy) <= 3, "Указатель вне цели")
+        sp.run(["xdotool", "click", "1"], timeout=3, check=True)
+        time.sleep(.42)
+
+    def keys(*names):
+        focus()
+        sp.run(["xdotool", "key", "--delay", "95", *names], check=True, timeout=4)
+        time.sleep(.35)
+
+    require(json.loads(cli("list", "words")) == {}, "Нужен пустой словарь")
+    click_at(95, 155)
+    keys("z", "i", "g", "Return")
+    require(json.loads(cli("list", "words")) == {"zig": "EN"}, "Не сохранилось слово")
+    keys("r", "u", "s", "t")
+    capture(folder, "dictionary-" + suffix)
+    keys("Tab", "Tab", "Down")
+    click_at(730, 266)
+    require(json.loads(cli("list", "words")) == {}, "Не удалилось выбранное слово")
+    click_at(720, 192)
+    require(json.loads(cli("list", "words")) == {"rust": "EN"}, "Не сохранился черновик")
+    cli("remove", "words", "rust")
+
 
 def exercise(binary, mode, theme, folder, shell=None):
     wayland = mode == "wayland"
@@ -188,7 +215,7 @@ def exercise(binary, mode, theme, folder, shell=None):
                 cli("settings")
                 time.sleep(.5)
                 config = cli("config")
-                check_tabs(shell, process, folder, suffix)
+                check_tabs(shell, process, folder, suffix, cli)
                 require(config == cli("config"), "Проверка вкладок изменила настройки")
             else:
                 window_icon(process.pid)
