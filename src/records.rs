@@ -1,5 +1,11 @@
-//! Explicit CLI records only. No keyboard, clipboard, or automatic data source.
+//! Explicit records only. No background collection or clipboard monitoring.
+mod access;
+mod history;
+mod journal;
 use crate::config::{self, Config};
+pub(crate) use history::{
+    history_memory, history_snapshot, init_history_memory, is_history_host, reset_history_memory,
+};
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -114,7 +120,7 @@ fn seal(data: &Secret, key: &Secret) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn unseal(bytes: &[u8], key: &Secret) -> Result<Secret> {
+fn unseal(bytes: &[u8], key: &Secret, diary: bool) -> Result<Secret> {
     if key.0.len() != KEY || !(NONCE + TAG + 1..=MAX + NONCE + TAG).contains(&bytes.len()) {
         return Err(BAD.into());
     }
@@ -134,7 +140,11 @@ fn unseal(bytes: &[u8], key: &Secret) -> Result<Secret> {
         return Err(BAD.into());
     }
     let text = std::str::from_utf8(&plain.0).map_err(|_| BAD)?;
-    if !text.ends_with('\n') || !text.split_terminator('\n').all(valid_line) {
+    if !text.ends_with('\n')
+        || !text
+            .split_terminator('\n')
+            .all(if diary { journal::valid } else { valid_line })
+    {
         return Err(BAD.into());
     }
     Ok(plain)
@@ -264,6 +274,62 @@ fn allow_add(cfg: &Config, name: &str) -> Result<()> {
 }
 
 pub fn command(args: &[String]) -> Result<String> {
+    command_with_line(args, None, None)
+}
+
+pub(crate) fn clear_history(snapshot: &history::HistorySnapshot) -> Result<String> {
+    command_with_line(&["history".into(), "clear".into()], None, Some(snapshot))
+}
+
+pub(crate) fn add_history_selection(value: &str, persist: bool) -> Result<String> {
+    if !valid_line(value) {
+        return Err("Выделите одну непустую строку без управляющих символов.".into());
+    }
+    // Bind the write to exactly the storage mode shown in the confirmation.
+    // Never upgrade an in-memory selection to a disk write after a mode change.
+    if !persist {
+        return history::add_volatile(value);
+    }
+    let mut line = Secret(Vec::with_capacity(value.len() + 1));
+    line.0.extend_from_slice(value.as_bytes());
+    line.0.push(b'\n');
+    command_with_line(&["history".into(), "add".into()], Some(line), None)
+}
+
+pub(crate) fn add_diary(value: &str, group: u64) -> Result<String> {
+    let source = std::env::var("LAYOUT_SWITCHER_EDITOR").map_err(|_| "Неизвестный редактор.")?;
+    let row = journal::dated(value, &source, group)?;
+    command_with_line(&["diary".into(), "add".into()], Some(row), None)
+}
+
+fn records_lock(root: &Path, editor: bool) -> Result<File> {
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(root.join("config.lock"))
+        .map_err(|_| IO)?;
+    if !lock.metadata().map_err(|_| IO)?.is_file() {
+        return Err(IO.into());
+    }
+    if editor || is_history_host() {
+        lock.try_lock()
+            .map_err(|_| "Хранилище занято. Повторите команду.")?;
+    } else {
+        lock.lock().map_err(|_| IO)?;
+    }
+    Ok(lock)
+}
+
+fn command_with_line(
+    args: &[String],
+    supplied: Option<Secret>,
+    snapshot: Option<&history::HistorySnapshot>,
+) -> Result<String> {
+    let editor = supplied.is_some() || snapshot.is_some();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
     let [name @ ("diary" | "history"), action, rest @ ..] = words.as_slice() else {
         return Err("Укажите хранилище и действие.".into());
@@ -275,24 +341,37 @@ pub fn command(args: &[String]) -> Result<String> {
             return config::command(&["set".into(), name.into(), enabled]);
         }
         (_, "add" | "clear" | "status", []) | ("history", "get", [_]) => None,
+        ("diary", "password" | "unprotect", []) => None,
+        ("diary", "get", [_]) | ("diary", "list" | "find" | "rtf", _) => None,
         ("diary", "export" | "import", [path]) => Some(Path::new(path)),
         _ => {
             let usage = "Укажите status, enable, disable, clear или add.";
             return Err(format!(
-                "{usage} Для дневника также export ФАЙЛ и import ФАЙЛ."
+                "{usage} Для дневника также get, list, find, rtf, export и import."
             ));
         }
     };
     if unsafe { sodium_init() } < 0 {
         return Err("Не удалось запустить libsodium.".into());
     }
+    if name == "history" && action != "clear" {
+        let cfg = Config::load()?;
+        if !cfg.enabled("history-persist") {
+            if supplied.is_some() {
+                return Err("Режим истории изменился. Повторите команду.".into());
+            }
+            return history::volatile(&cfg, action, rest);
+        }
+    }
     let add = if action == "add" {
         allow_add(&Config::load()?, name)?;
-        Some(input(false)?)
+        Some(match supplied {
+            Some(line) => line,
+            None => input(false)?,
+        })
     } else {
         None
     };
-    let password = transfer.map(|_| input(true)).transpose()?;
     let root = config::storage_dir()?;
     let dir = root.join("records");
     fs::DirBuilder::new()
@@ -301,19 +380,25 @@ pub fn command(args: &[String]) -> Result<String> {
         .create(&root)
         .map_err(|_| IO)?;
     directory(&dir)?;
-    let lock = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(root.join("config.lock"))
-        .map_err(|_| IO)?;
-    lock.lock().map_err(|_| IO)?;
+    let access = (name == "diary" && !matches!(action, "add" | "status"))
+        .then(|| access::Access::prepare(&dir, action))
+        .transpose()?;
+    let query = (action == "find").then(|| input(false)).transpose()?;
+    let password = transfer.map(|_| input(true)).transpose()?;
+    let _guard = records_lock(&root, editor)?;
+    if let Some(gate) = access
+        && let Some(message) = gate.commit(&dir, action)?
+    {
+        return Ok(message);
+    }
     let data_path = dir.join(format!("{name}.bin"));
     let key_path = dir.join(format!("{name}.key"));
     if action == "clear" {
+        if let Some(snapshot) = snapshot {
+            snapshot.reset_if_current(&dir)?;
+        } else if name == "history" {
+            reset_history_memory()?;
+        }
         for p in [data_path, key_path] {
             if let Err(e) = fs::remove_file(p)
                 && e.kind() != io::ErrorKind::NotFound
@@ -327,8 +412,21 @@ pub fn command(args: &[String]) -> Result<String> {
     let key = read(&key_path, true, KEY)?;
     let mut records = match read(&data_path, true, MAX + NONCE + TAG)? {
         None => Secret(Vec::new()),
-        Some(cipher) => unseal(&cipher.0, key.as_ref().ok_or(BAD)?)?,
+        Some(cipher) => unseal(&cipher.0, key.as_ref().ok_or(BAD)?, name == "diary")?,
     };
+    if name == "diary" {
+        if let Some(kept) = journal::expire(&records, &cfg)? {
+            if kept.0.is_empty() {
+                fs::remove_file(&data_path).map_err(|_| IO)?;
+            } else {
+                write(&data_path, &seal(&kept, key.as_ref().ok_or(BAD)?)?, true)?;
+            }
+            records = kept;
+        }
+        if matches!(action, "list" | "get" | "find" | "rtf") {
+            return journal::show(&records, action, rest, query.as_ref());
+        }
+    }
     if let ("history", "get", [index]) = (name, action, rest) {
         allow_add(&cfg, name)?;
         let n = index
@@ -348,7 +446,7 @@ pub fn command(args: &[String]) -> Result<String> {
         let count = records.0.iter().filter(|&&b| b == b'\n').count();
         return Ok(
             serde_json::json!({"enabled":cfg.enabled(name),"entries":count,
-            "automatic":false,"persist":name=="diary" || cfg.enabled("history-persist")})
+            "automatic":false,"protected":name=="diary" && access::protected(&dir)?,"persist":name=="diary" || cfg.enabled("history-persist")})
             .to_string(),
         );
     }
@@ -367,10 +465,31 @@ pub fn command(args: &[String]) -> Result<String> {
         let bytes = read(path, false, MAX + VERSION.len() + SALT + NONCE + TAG)?.ok_or(IO)?;
         let archive = bytes.0.strip_prefix(VERSION).ok_or(BAD)?;
         let (salt, cipher) = archive.split_at_checked(SALT).ok_or(BAD)?;
-        unseal(cipher, &transfer_key(&pass, salt)?)?
+        let imported = unseal(cipher, &transfer_key(&pass, salt)?, true)?;
+        let filtered = journal::expire(&imported, &cfg)?.unwrap_or(imported);
+        if filtered.0.is_empty() {
+            return Err("Все записи старше срока хранения.".into());
+        }
+        filtered
     } else {
         allow_add(&cfg, name)?;
-        add.ok_or(BAD)?
+        let data = add.ok_or(BAD)?;
+        if name == "diary" {
+            let raw = std::str::from_utf8(&data.0)
+                .map_err(|_| BAD)?
+                .strip_suffix('\n')
+                .ok_or(BAD)?;
+            if raw.contains('\t') {
+                if !journal::valid(raw) {
+                    return Err(BAD.into());
+                }
+                data
+            } else {
+                journal::dated(raw, "cli", 0)?
+            }
+        } else {
+            data
+        }
     };
     if name == "history" && records.0.iter().filter(|&&b| b == b'\n').count() >= 30 {
         let end = records.0.iter().position(|&b| b == b'\n').ok_or(BAD)?;

@@ -1,6 +1,7 @@
 //! Operations local to the focused GTK 3 text view. No global bindings.
 use super::*;
 use crate::transform;
+mod clipboard_ui;
 #[link(name = "libgtk-3.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
     fn gtk_widget_get_toplevel(w: P) -> P;
@@ -23,6 +24,7 @@ unsafe extern "C" {
     fn gtk_widget_destroy(w: P);
     fn gtk_clipboard_get_for_display(d: P, atom: P) -> P;
     fn gtk_clipboard_wait_for_text(clipboard: P) -> *mut c_char;
+    fn gtk_clipboard_wait_is_target_available(clipboard: P, target: P) -> i32;
     fn gtk_clipboard_set_text(clipboard: P, raw: *const c_char, len: i32);
     fn gtk_text_buffer_insert_at_cursor(buf: P, raw: *const c_char, len: i32);
     fn gtk_text_buffer_delete_selection(buf: P, interactive: i32, editable: i32) -> i32;
@@ -294,17 +296,54 @@ pub(super) unsafe fn clipboard(
     // An explicit shortcut is the only route to CLIPBOARD. GTK can run a
     // nested event loop waiting for its owner. Validate the target again.
     let target = Target::new(view, ed, epoch, cfg);
+    if action == "diary-add" {
+        clipboard_ui::diary(&target);
+        return 1;
+    }
+    if action == "history-add" || action == "history-pick" {
+        clipboard_ui::history(&target, action);
+        return 1;
+    }
     let board = gtk_clipboard_get_for_display(
         gdk_display_get_default(),
         gdk_atom_intern_static_string(c"CLIPBOARD".as_ptr()),
     );
-    let (raw, dirty) = observe(target.buf, || gtk_clipboard_wait_for_text(board));
+    // The owner can change during a nested request. Never overwrite the
+    // replacement, and leave explicitly password-marked content alone.
+    unsafe extern "C" fn owner_changed(_: P, _: P, flag: P) {
+        (*flag.cast::<std::cell::Cell<bool>>()).set(true);
+    }
+    let replaced = std::cell::Cell::new(false);
+    let signal = g_signal_connect_data(
+        board,
+        c"owner-change".as_ptr(),
+        owner_changed as *const (),
+        std::ptr::from_ref(&replaced).cast_mut().cast(),
+        ptr::null(),
+        0,
+    );
+    let (raw, dirty) = observe(target.buf, || {
+        let private = gdk_atom_intern_static_string(c"x-kde-passwordManagerHint".as_ptr());
+        if gtk_clipboard_wait_is_target_available(board, private) != 0
+            || replaced.get()
+            || !allowed(view)
+        {
+            return ptr::null_mut();
+        }
+        gtk_clipboard_wait_for_text(board)
+    });
+    g_signal_handler_disconnect(board, signal);
     if raw.is_null() {
         return 1;
     }
     let value = text(raw);
     g_free(raw.cast());
-    if dirty || value.is_empty() || value.len() > 1_048_576 || target.check().is_err() {
+    if dirty
+        || replaced.get()
+        || value.is_empty()
+        || value.len() > 1_048_576
+        || target.check().is_err()
+    {
         return 1;
     }
     if action == "paste-plain" {
@@ -334,8 +373,11 @@ pub(super) unsafe fn clipboard(
         } else {
             transform::translit(cfg, &value, source(&value))
         };
-        if out != value {
+        if out != value && !out.is_empty() && out.len() <= 1_048_576 && !out.contains('\0') {
             gtk_clipboard_set_text(board, out.as_ptr().cast(), out.len() as i32);
+            if cfg.enabled("clipboard-preview") && target.check().is_ok() {
+                clipboard_ui::preview(&target, &out);
+            }
         }
     }
     1

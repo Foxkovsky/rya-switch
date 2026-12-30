@@ -1,6 +1,8 @@
 #![allow(unsafe_op_in_unsafe_fn)]
 use crate::gtk::*;
 mod context;
+mod entry;
+mod layout;
 use context::*;
 use std::cell::RefCell;
 use std::os::unix::fs::MetadataExt;
@@ -124,8 +126,8 @@ pub fn switch(lang: &str) -> bool {
 }
 
 // An opt-in GTK module, loaded only into the exact process launched with "run".
-// It handles ordinary GtkTextView documents locally. No global keyboard hooks,
-// synthetic keystrokes, automatic clipboard access, or processing of GtkEntry/password fields.
+// It handles ordinary GtkTextView documents and opted-in visible GtkEntry fields locally. No global keyboard hooks,
+// synthetic keystrokes, automatic clipboard access, or processing of password fields.
 use crate::{
     actions,
     config::{self, Config},
@@ -210,17 +212,38 @@ unsafe extern "C" fn drop_state(raw: P) {
 unsafe extern "C" fn attach(_hint: P, _n: u32, values: P, _data: P) -> i32 {
     let w = g_value_get_object(values);
     let name = c"layout-switcher-state".as_ptr();
-    if !w.is_null()
-        && g_type_check_instance_is_a(w, gtk_text_view_get_type()) != 0
-        && g_object_get_data(w, name).is_null()
+    if w.is_null()
+        || (g_type_check_instance_is_a(w, gtk_text_view_get_type()) == 0 && !entry::is_entry(w))
     {
+        return 1;
+    }
+    if g_object_get_data(w, name).is_null() {
         if xdisplay().is_none() {
             crate::cinnamon::init();
         }
         let state = Box::into_raw(Box::<Editor>::default()).cast();
         g_object_set_data_full(w, name, state, drop_state);
+        if entry::is_entry(w) {
+            g_signal_connect_data(
+                w,
+                c"changed".as_ptr(),
+                entry::edited as *const (),
+                state,
+                ptr::null(),
+                0,
+            );
+            g_signal_connect_data(
+                w,
+                c"notify::visibility".as_ptr(),
+                clear as *const (),
+                state,
+                ptr::null(),
+                0,
+            );
+        }
         for (signal, handler) in [
             (c"key-press-event", key as *const ()),
+            (c"key-release-event", layout::release as *const ()),
             (c"notify::buffer", clear as *const ()),
             (c"notify::input-purpose", clear as *const ()),
             (c"notify::input-hints", clear as *const ()),
@@ -232,6 +255,7 @@ unsafe extern "C" fn attach(_hint: P, _n: u32, values: P, _data: P) -> i32 {
             g_signal_connect_data(w, signal.as_ptr(), handler, state, ptr::null(), 0);
         }
     }
+    layout::focus(w);
     1
 }
 /// GTK module entry point. Register views at focus time and let GTK free their state.
@@ -253,14 +277,19 @@ unsafe extern "C" fn gtk_module_init(_argc: P, _argv: P) {
     }
     g_type_class_unref(class);
 }
-unsafe extern "C" fn clear(_w: P, _spec: P, data: P) {
+unsafe extern "C" fn clear(w: P, _spec: P, data: P) {
+    layout::changed(w);
     *data.cast::<Editor>() = Editor::default();
 }
-unsafe extern "C" fn blur(_view: P, _event: P, data: P) -> i32 {
+unsafe extern "C" fn blur(view: P, _event: P, data: P) -> i32 {
+    layout::blur(view);
     *data.cast::<Editor>() = Editor::default();
     0
 }
 unsafe fn allowed(view: P) -> bool {
+    if entry::is_entry(view) {
+        return entry::allowed(view);
+    }
     gtk_widget_has_focus(view) != 0
         && gtk_text_view_get_input_purpose(view) == 0
         && gtk_text_view_get_input_hints(view) & (1 << 11) == 0
@@ -336,8 +365,9 @@ unsafe fn find(view: P, cfg: &Config, prefix: Option<char>, manual: bool) -> boo
         && ipc::send(&format!("find {query}")).is_ok_and(|s| s == "ok")
 }
 unsafe extern "C" fn mouse(view: P, event: P, data: P) -> i32 {
+    layout::cancel_tap();
     let state = data.cast::<Editor>();
-    if !allowed(view) || gtk_text_view_get_editable(view) != 0 {
+    if entry::is_entry(view) || !allowed(view) || gtk_text_view_get_editable(view) != 0 {
         return 0;
     }
     match gdk_event_get_event_type(event) {
@@ -374,34 +404,8 @@ fn online() -> Option<String> {
 fn threshold(cfg: &Config) -> u32 {
     cfg.get("learning-count").parse().unwrap_or(2)
 }
-unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
-    let ed = data.cast::<Editor>();
-    if !allowed(view) {
-        return 0;
-    }
-    let (mut symbol, mut state) = (0, 0);
-    if gdk_event_get_keyval(event, &mut symbol) == 0 || gdk_event_get_state(event, &mut state) == 0
-    {
-        return 0;
-    }
-    let mods = state & (1 | 4 | 8 | 1 << 26 | 1 << 27 | 1 << 28);
-    let writable = gtk_text_view_get_editable(view) != 0;
-    let boundary = matches!(symbol, 32 | 0xff0d | 0xff8d | 0xff09) && mods == 0;
-
-    let Some(cfg) = preferences() else { return 0 };
-    let exclusion = excluded(view, &cfg, "exceptions");
-    if exclusion == Some("all") {
-        *ed = Editor::default();
-        return 0;
-    }
-    if writable && !boundary && mods == 0 && symbol < 0xff00 && exclusion.is_none() {
-        (*ed).undo = None;
-        if cfg.enabled("sounds") || cfg.enabled("floating") {
-            ipc::event("key");
-        }
-    }
-    let action = cfg
-        .lists
+unsafe fn shortcut(cfg: &Config, symbol: u32, mods: u32, event: P) -> &str {
+    cfg.lists
         .get("hotkeys")
         .and_then(|keys| {
             keys.iter().find(|(_, value)| {
@@ -428,7 +432,43 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
                 found
             })
         })
-        .map_or("", |(name, _)| name.as_str());
+        .map_or("", |(name, _)| name.as_str())
+}
+unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
+    let ed = data.cast::<Editor>();
+    if !allowed(view) {
+        layout::cancel_tap();
+        return 0;
+    }
+    let Some(cfg) = preferences() else { return 0 };
+    let exclusion = excluded(view, &cfg, "exceptions");
+    if exclusion == Some("all") {
+        layout::cancel_tap();
+        *ed = Editor::default();
+        return 0;
+    }
+    let (mut symbol, mut state) = (0, 0);
+    if gdk_event_get_keyval(event, &mut symbol) == 0 || gdk_event_get_state(event, &mut state) == 0
+    {
+        return 0;
+    }
+    if layout::press(view, event, &cfg, symbol, state) {
+        return 1;
+    }
+    if entry::is_entry(view) {
+        return entry::key(view, event, data);
+    }
+    let mods = state & (1 | 4 | 8 | 1 << 26 | 1 << 27 | 1 << 28);
+    let writable = gtk_text_view_get_editable(view) != 0;
+    let boundary = matches!(symbol, 32 | 0xff0d | 0xff8d | 0xff09) && mods == 0;
+
+    if writable && !boundary && mods == 0 && symbol < 0xff00 && exclusion.is_none() {
+        (*ed).undo = None;
+        if cfg.enabled("sounds") || cfg.enabled("floating") {
+            ipc::event("key");
+        }
+    }
+    let action = shortcut(&cfg, symbol, mods, event);
     match action {
         "pause" => return ipc::send("toggle-pause").is_ok().into(),
         "search" => return find(view, &cfg, None, true).into(),
@@ -471,7 +511,9 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
                 .is_some_and(|lang| switch(if lang == "RU" { "EN" } else { "RU" }))
                 .into();
         }
-        "copy-convert" | "copy-translit" | "paste-plain" => {
+        "diary-add" if exclusion.is_some() => return 0,
+        "diary-add" | "copy-convert" | "copy-translit" | "paste-plain" | "history-add"
+        | "history-pick" => {
             return clipboard(view, ed, action, &epoch, &cfg);
         }
         "accept-rule" | "reject-rule" => {

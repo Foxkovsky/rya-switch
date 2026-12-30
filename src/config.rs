@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod shortcuts;
 mod store;
 pub use store::storage_dir;
 
@@ -55,11 +56,20 @@ settings! {
     ("double-space", "Запятая по двойному пробелу", "bool", "false"),
     ("expand", "Автозамены", "bool", "true"),
     ("history", "История буфера", "bool", "false"),
+    ("clipboard-preview", "Показывать результат преобразования буфера", "bool", "false"),
+    ("single-line", "Исправлять однострочные поля GTK", "bool", "false"),
     ("diary", "Дневник", "bool", "false"),
     ("history-persist", "Сохранять историю после выхода", "bool", "false"),
     ("switch-selection", "Менять язык после исправления выделения", "bool", "true"),
     ("indicator", "Вид индикатора", "letters|flags", "letters"),
     ("language", "Режим раскладки", "system|global|app", "system"),
+    ("tap-shift-left", "Короткое нажатие левого Shift", "off|toggle|en|ru", "off"),
+    ("tap-shift-right", "Короткое нажатие правого Shift", "off|toggle|en|ru", "off"),
+    ("tap-ctrl-left", "Короткое нажатие левого Ctrl", "off|toggle|en|ru", "off"),
+    ("tap-ctrl-right", "Короткое нажатие правого Ctrl", "off|toggle|en|ru", "off"),
+    ("tap-alt-left", "Короткое нажатие левого Alt", "off|toggle|en|ru", "off"),
+    ("tap-alt-right", "Короткое нажатие правого Alt", "off|toggle|en|ru", "off"),
+    ("caps-action", "Caps Lock в текстовом поле", "system|disable|scroll|toggle|en|ru", "system"),
     ("search-engine", "Поисковая система", "yandex|duckduckgo|translate|market|maps|images|wikipedia-ru|wikipedia-en", "yandex"),
     ("layout-ru", "Русская раскладка", "ru|ru_mac", "ru"),
     ("layout-en", "Английская раскладка", "us|gb", "us"),
@@ -78,7 +88,15 @@ settings! {
 }
 
 // These switches require separate, explicit consent on each machine.
-const LOCAL_ONLY: &[&str] = &["autostart", "diary", "history", "history-persist"];
+const LOCAL_ONLY: &[&str] = &[
+    "autostart",
+    "diary",
+    "history",
+    "history-persist",
+    "clipboard-preview",
+    "single-line",
+    "diary-days",
+];
 
 pub fn valid_site(site: &str) -> bool {
     site.is_empty()
@@ -141,7 +159,7 @@ unsafe extern "C" {
     fn gtk_accelerator_valid(key: u32, modifiers: u32) -> libc::c_int;
 }
 
-pub(crate) fn accelerator(value: &str) -> Result<(u32, u32), String> {
+fn parse_accelerator(value: &str) -> Result<(u32, u32), String> {
     const BAD: &str = "Укажите сочетание клавиш в формате GTK, например <Control>j.";
     // The Primary alias resolves through the active display, which a CLI
     // running outside a graphical session need not have.
@@ -151,12 +169,17 @@ pub(crate) fn accelerator(value: &str) -> Result<(u32, u32), String> {
     let raw = std::ffi::CString::new(value).map_err(|_| BAD)?;
     let (mut key, mut mods) = (0, 0);
     // SAFETY: NUL terminated input, both output pointers live for this call.
-    let valid = unsafe {
-        gtk_accelerator_parse(raw.as_ptr(), &mut key, &mut mods);
-        gtk_accelerator_valid(key, mods) != 0
-    };
-    if !valid || key == 0 {
+    unsafe { gtk_accelerator_parse(raw.as_ptr(), &mut key, &mut mods) };
+    if key == 0 {
         return Err(BAD.into());
+    }
+    Ok((key, mods))
+}
+
+pub(crate) fn accelerator(value: &str) -> Result<(u32, u32), String> {
+    let (key, mods) = parse_accelerator(value)?;
+    if unsafe { gtk_accelerator_valid(key, mods) } == 0 {
+        return Err("GTK не принимает это сочетание. Укажите другое, например <Control>j.".into());
     }
     Ok((key, mods))
 }
@@ -294,6 +317,9 @@ impl Config {
                                 | "paste-plain"
                                 | "copy-translit"
                                 | "copy-convert"
+                                | "history-add"
+                                | "history-pick"
+                                | "diary-add"
                         ) {
                             return Err("Неизвестная команда. См. layout-switcher --help.".into());
                         }
@@ -330,7 +356,13 @@ impl Config {
             .map_err(|_| "Не удалось сформировать сводку.".into())
     }
 
-    fn apply(&mut self, args: &[&str]) -> Result<(), String> {
+    // Only the shortcuts preset reports how many missing commands were filled.
+    fn apply(&mut self, args: &[&str]) -> Result<Option<usize>, String> {
+        let previous = matches!(
+            args,
+            ["shortcuts"] | ["put", "hotkeys", _, _] | ["import", _]
+        )
+        .then(|| self.lists.get("hotkeys").cloned().unwrap_or_default());
         match args {
             ["set", key, value] => {
                 self.options.insert((*key).into(), (*value).into());
@@ -338,6 +370,13 @@ impl Config {
             ["reset", key] => {
                 kind(key)?;
                 self.options.remove(*key);
+            }
+            ["shortcuts"] => {
+                let keys = self.lists.entry("hotkeys".into()).or_default();
+                for (action, letter) in [("convert", 'j'), ("undo", 'k'), ("switch", 'l')] {
+                    keys.entry(action.into())
+                        .or_insert_with(|| format!("<Control><Alt><Shift>{letter}"));
+                }
             }
             ["put", list, key, value] => {
                 self.lists
@@ -368,7 +407,17 @@ impl Config {
             }
             _ => return Err("Неверная команда настройки. См. справку --help.".into()),
         }
-        self.validate()
+        // Check before GTK validation so reserved chords such as Alt+Tab
+        // explain which Cinnamon action already owns them.
+        let mut added = None;
+        if let (Some(old), Some(new)) = (previous, self.lists.get("hotkeys")) {
+            shortcuts::check(&old, new)?;
+            if args == ["shortcuts"] {
+                added = Some(new.len() - old.len());
+            }
+        }
+        self.validate()?;
+        Ok(added)
     }
 }
 
@@ -401,10 +450,21 @@ pub fn command(args: &[String]) -> Result<String, String> {
             let dir = storage_dir()?;
             let _guard = store::lock(&dir)?;
             let mut config = store::load(&dir)?;
-            config.apply(args)?;
+            let memory = |c: &Config| (c.enabled("history"), c.enabled("history-persist"));
+            let before_memory = memory(&config);
+            let added = config.apply(args)?;
+            if added == Some(0) {
+                return Ok("Все три команды уже настроены.".into());
+            }
+            if memory(&config) != before_memory {
+                crate::records::reset_history_memory()?;
+            }
             let autostart = matches!(args, ["set", "autostart", _] | ["reset", "autostart"]);
             store::save(&dir, &config, autostart)?;
-            Ok("Настройки сохранены.".into())
+            Ok(match added {
+                Some(n) => format!("Добавлено сочетаний — {n}."),
+                None => "Настройки сохранены.".into(),
+            })
         }
     }
 }

@@ -85,7 +85,7 @@ def purge(profile):
         return
     records = profile / "records"
     require(records.resolve() == records, "Каталог записей содержит ссылку")
-    owned = [profile / "config.json", profile / "config.lock"]
+    owned = [profile / "config.json", profile / "config.lock", records / "diary.guard"]
     owned += [records / f"{kind}.{suffix}" for kind in ("diary", "history")
               for suffix in ("key", "bin")]
     existing = [p for p in owned if os.path.lexists(p)]

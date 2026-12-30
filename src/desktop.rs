@@ -51,6 +51,7 @@ struct Desktop {
 }
 pub fn serve() -> Result<(), String> {
     let socket = ipc::listen().map_err(|e| e.to_string())?;
+    crate::records::init_history_memory();
     let cfg = Config::load()?;
     // The address of the state is stable until gtk_main returns. No other thread
     // touches widgets or enters the timeout callback.
@@ -115,6 +116,18 @@ impl Desktop {
             let reply = match cmd.as_str() {
                 _ if cmd.starts_with("layout ") => {
                     ipc::layout(&cmd, self.paused || self.quitting, self.epoch)
+                }
+                _ if cmd.starts_with("shared-layout ") => {
+                    ipc::shared_layout(&cmd, self.paused || self.quitting, self.epoch)
+                }
+                _ if cmd.starts_with("history-memory ") => {
+                    crate::records::history_memory(&cmd, self.paused || self.quitting)
+                }
+                "xed-error" => {
+                    self.view.message(
+                        "Не удалось открыть Xed. Проверьте установку редактора и модуля GTK.",
+                    );
+                    "ok".to_owned()
                 }
                 "enabled" => ipc::enabled(self.paused || self.quitting, self.epoch),
                 "headless" => {
@@ -272,14 +285,24 @@ impl Desktop {
     }
     unsafe fn render(&mut self) {
         let v = &self.view;
-        set(
-            v.status,
-            if self.paused {
-                "Ⅱ   На паузе"
+        let mut state = if self.paused {
+            "Ⅱ   На паузе"
+        } else {
+            "●   Работает"
+        }
+        .to_owned();
+        if self.cfg.enabled("diary") {
+            state.push_str("\nДневник включён");
+        }
+        if self.cfg.enabled("history") {
+            state.push_str(if self.cfg.enabled("history-persist") {
+                "\nИстория на диске"
             } else {
-                "●   Работает"
-            },
-        );
+                "\nИстория в памяти"
+            });
+        }
+        set(v.status, &state);
+        mark(v.status, "running", !self.paused);
         gtk_button_set_label(
             v.pause,
             c(if self.paused {
@@ -390,6 +413,36 @@ impl Desktop {
         match cmd {
             "status" | "start" => self.reload(),
             "show" => v.show("home"),
+            "shortcuts" => {
+                self.save(&["shortcuts"])?;
+                select(self.view.list, "hotkeys");
+                self.view.reload_list(&self.cfg);
+                self.view
+                    .message("Сочетания настроены. Проверьте назначения в списке.");
+            }
+            "open-xed" => {
+                if self.paused {
+                    return Err("Сначала возобновите работу переключателя.".into());
+                }
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                if !exe.with_file_name("liblayout_switcher.so").is_file() {
+                    return Err("Рядом с программой отсутствует модуль GTK 3.".into());
+                }
+                let mut child = std::process::Command::new(exe)
+                    .args(["run", "--", "xed", "--standalone"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .map_err(|_| "Не удалось запустить редактор.")?;
+                // run contacts this service. Keep the GTK thread free for IPC.
+                std::thread::spawn(move || {
+                    if !child.wait().is_ok_and(|code| code.success()) {
+                        let _ = ipc::send("xed-error");
+                    }
+                });
+                v.message("Редактор Xed запускается в отдельном окне.");
+            }
             "settings" | "search" => v.show(cmd),
             "stop" => self.quitting = true,
             "pause" | "resume" | "toggle-pause" => {

@@ -147,6 +147,8 @@ pub fn send(cmd: &str) -> io::Result<String> {
     }
     let budget = if matches!(cmd, "enabled" | "toggle-pause")
         || cmd.starts_with("layout ")
+        || cmd.starts_with("history-memory ")
+        || cmd.starts_with("shared-layout ")
         || cmd.starts_with("find ")
     {
         Duration::from_millis(90)
@@ -197,6 +199,7 @@ pub fn doctor() -> Result<String, String> {
 
 pub fn headless() -> Result<(), String> {
     let listener = listen().map_err(|e| e.to_string())?;
+    crate::records::init_history_memory();
     crate::config::Config::load()?;
     if !open_display() {
         return Err("Нет доступного дисплея X11 или Wayland".into());
@@ -229,8 +232,10 @@ pub fn headless() -> Result<(), String> {
             continue;
         };
         let reply = match cmd.as_str() {
+            _ if cmd.starts_with("history-memory ") => crate::records::history_memory(&cmd, paused),
             "enabled" => enabled(paused, epoch),
             _ if cmd.starts_with("layout ") => layout(&cmd, paused, epoch),
+            _ if cmd.starts_with("shared-layout ") => shared_layout(&cmd, paused, epoch),
             "stop" => {
                 drop(listener);
                 let _ = client.write_all("Остановлен".as_bytes());
@@ -268,6 +273,30 @@ pub fn headless() -> Result<(), String> {
         };
         let _ = client.write_all(reply.as_bytes());
     }
+}
+
+// A single language tag for all connected editors, never a window, process
+// identifier or text. The service lifetime and pause epoch limit its scope.
+pub fn shared_layout(request: &str, paused: bool, epoch: u64) -> String {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<(u64, &'static str)>> = const { std::cell::Cell::new(None) };
+    }
+    if !paused {
+        let session = enabled(false, epoch);
+        for language in ["EN", "RU"] {
+            if request == format!("shared-layout {language} {session}") {
+                LAST.set(Some((epoch, language)));
+                return "ok".into();
+            }
+        }
+        if request == format!("shared-layout get {session}")
+            && let Some((saved, language)) = LAST.get()
+            && saved == epoch
+        {
+            return language.into();
+        }
+    }
+    "off".into()
 }
 
 pub fn layout(request: &str, paused: bool, epoch: u64) -> String {

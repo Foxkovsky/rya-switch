@@ -59,7 +59,14 @@ pub(super) fn lock(dir: &Path) -> Result<File, String> {
     if !file.metadata().map_err(io_error)?.is_file() {
         return Err("Некорректный файл блокировки.".into());
     }
-    file.lock().map_err(io_error)?;
+    // A CLI writer may be waiting for this same GTK thread to acknowledge
+    // a history reset. Leave the loop free to handle that request.
+    if crate::records::is_history_host() {
+        file.try_lock()
+            .map_err(|_| "Настройки меняются. Повторите команду.")?;
+    } else {
+        file.lock().map_err(io_error)?;
+    }
     Ok(file)
 }
 

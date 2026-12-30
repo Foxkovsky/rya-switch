@@ -24,7 +24,8 @@ fn page(key: &str) -> &'static str {
         "auto" => "home",
         "hints" | "notifications" | "floating" | "pinned" | "autohide" | "indicator" => "indicator",
         "sounds" => "sounds",
-        "diary" | "history" | "history-persist" | "diary-words" | "diary-days" => "privacy",
+        "clipboard-preview" | "diary" | "history" | "history-persist" | "diary-words"
+        | "diary-days" => "privacy",
         "updates" | "beta" => "profile",
         k if k.starts_with("search-") => "search",
         k if k.starts_with("sound-") => "sounds",
@@ -33,6 +34,11 @@ fn page(key: &str) -> &'static str {
 }
 fn translated(value: &str) -> &str {
     match value {
+        "off" => "Выключено",
+        "toggle" => "Переключить RU ⇄ EN",
+        "en" => "Английская",
+        "disable" => "Игнорировать регистр",
+        "scroll" => "Регистр по Scroll Lock",
         "letters" => "Буквы",
         "flags" => "Флаги",
         "yandex" => "Яндекс",
@@ -98,9 +104,10 @@ impl View {
         let root = gtk_box_new(0, 0);
         gtk_container_add(window, root);
         mark(root, "layout-root", true);
-        let side = pack(root, gtk_box_new(1, 5), false);
+        let sidebar = pack(root, gtk_box_new(1, 0), false);
+        mark(sidebar, "side", true);
+        let side = pack(sidebar, gtk_box_new(1, 5), true);
         gtk_container_set_border_width(side, 12);
-        mark(side, "side", true);
         let badge = row(side, 9);
         gtk_container_set_border_width(badge, 6);
         pack(
@@ -152,6 +159,8 @@ impl View {
         let en = label(lang, "EN", "key", false);
         label(lang, "⇄", "swap", false);
         let ru = label(lang, "RU", "key", false);
+        label(lang, "", "", true);
+        mark(button(lang, "Открыть Xed", "open-xed"), "launch", true);
         let pair = label(hero, "", "muted", false);
         let no_tray = hint(pages["indicator"], "");
         hint(
@@ -160,7 +169,7 @@ impl View {
         );
         hint(
             pages["privacy"],
-            "Записи добавляются только вручную через CLI. Автоматического сбора нет. Дневник и история включаются независимо.",
+            "История и дневник независимы. Добавляйте записи вручную в терминале или по сочетанию клавиш. Фоновый сбор отключён.",
         );
         hint(
             pages["sounds"],
@@ -168,7 +177,7 @@ impl View {
         );
         hint(
             pages["settings"],
-            "Выберите установленные раскладки. Для обучения назначьте клавиши accept-rule и reject-rule.",
+            "Короткие нажатия и Caps Lock действуют в подключённых полях GTK 3. Системные клавиши вне редактора работают как обычно.",
         );
         hint(
             pages["profile"],
@@ -235,7 +244,13 @@ impl View {
                 _ => {
                     let w = pack(r, gtk_combo_box_text_new(), false);
                     for v in kind.split('|') {
-                        add_choice(w, v, translated(v))
+                        let text = match (key, v) {
+                            ("caps-action", "system") => "Как в системе",
+                            ("caps-action", "ru") => "Русская",
+                            (_, "ru") if key.starts_with("tap-") => "Русская",
+                            _ => translated(v),
+                        };
+                        add_choice(w, v, text)
                     }
                     on(w, "changed", &event);
                     w
@@ -268,7 +283,7 @@ impl View {
         button(tools, "Отменить", "undo");
         hint(
             home,
-            "В других программах проверка доступна при запуске редактора GTK 3 через команду run.",
+            "В новом окне Xed наберите ghbdtn и пробел. Уже открытые окна работают как обычно.",
         );
         let lists = pages["lists"];
         let list = pack(lists, gtk_combo_box_text_new(), false);
@@ -287,6 +302,12 @@ impl View {
         mark(button(edit, "Сохранить", "put"), "primary", true);
         button(edit, "Новая запись", "new");
         button(edit, "Удалить", "remove");
+        label(lists, "Быстрая настройка", "section", false);
+        hint(
+            lists,
+            "Ctrl + Alt + Shift и J для исправления, K для отмены, L для смены языка. Уже заданные команды сохранят свои клавиши.",
+        );
+        button(row(lists, 0), "Добавить сочетания", "shortcuts");
         button(search, "Сбросить настройки поиска", "reset-search");
         let profile = pages["profile"];
         button(profile, "Проверить обновления", "updates");

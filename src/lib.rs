@@ -31,11 +31,16 @@ const HELP: &str = r#"Layout Switcher · RU ↔ EN
   layout-switcher check [EN|RU]                Проверить слово из stdin
   layout-switcher config                       Сводка без пользовательских строк
   layout-switcher keys                         Имена параметров и списков
+  layout-switcher shortcuts                    Добавить недостающие сочетания
   layout-switcher get КЛЮЧ | set КЛЮЧ ЗНАЧЕНИЕ | reset КЛЮЧ
   layout-switcher list СПИСОК | put СПИСОК КЛЮЧ ЗНАЧЕНИЕ | remove СПИСОК КЛЮЧ
   layout-switcher export ФАЙЛ | import ФАЙЛ     Перенести профиль
   layout-switcher diary|history status|enable|disable|clear|add
   layout-switcher history get НОМЕР             Вывести выбранную запись, 1 — последняя
+  layout-switcher diary password|unprotect      Пароль через stdin, при смене сначала старый
+  layout-switcher diary get НОМЕР | list [ДАТА [ДАТА]] [--oldest]
+  layout-switcher diary find [ДАТА [ДАТА]] [--case] [--word] [--oldest]   Запрос через stdin
+  layout-switcher diary rtf НОВЫЙ_ФАЙЛ [ДАТА [ДАТА]]   Открытый текст, даты ГГГГ-ММ-ДД по UTC
   layout-switcher diary export|import ФАЙЛ       Пароль через stdin
   layout-switcher updates                      Проверить доступную версию в APT
   layout-switcher sound СОБЫТИЕ                Прослушать назначенный сигнал
@@ -44,8 +49,11 @@ const HELP: &str = r#"Layout Switcher · RU ↔ EN
 Действия hotkeys
   convert, undo, case, translit, words, switch, expand, pause, search,
   accept-rule, reject-rule, copy-convert, copy-translit, paste-plain,
-  maximize, minimize
+  maximize, minimize, history-add, history-pick, diary-add
 Пример    layout-switcher put hotkeys convert '<Control>j'
+Команда shortcuts добавляет сочетания Ctrl+Alt+Shift с J для convert, K для undo и L для switch.
+Уже назначенные команды сохраняют свои клавиши. При конфликте с другим
+назначением или известным сочетанием Cinnamon изменения не записываются.
 
 Логические значения — true и false. Изменения применяются сразу.
 Пример    layout-switcher put exceptions xed all
@@ -76,7 +84,8 @@ pub fn run() -> ExitCode {
                 .chain(config::LISTS.iter().map(|(k, n)| format!("{k}\tlist\t{n}")))
                 .collect::<Vec<_>>()
                 .join("\n")),
-            (
+            ("shortcuts", [])
+            | (
                 "config" | "get" | "set" | "reset" | "list" | "put" | "remove" | "export"
                 | "import",
                 _,

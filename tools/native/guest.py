@@ -17,11 +17,14 @@ def cli(*args):
     return sp.check_output([PROGRAM, *args], text=True, timeout=5).strip()
 
 
-def source():
-    rows = json.loads(sp.check_output([
+def sources():
+    return json.loads(sp.check_output([
         "busctl", "--address=" + os.environ["DBUS_SESSION_BUS_ADDRESS"], "--json=short", "call",
         "org.Cinnamon", "/org/Cinnamon", "org.Cinnamon", "GetInputSources"], timeout=3))["data"][0]
-    [current] = [row[1] for row in rows if row[-1]]
+
+
+def source():
+    [current] = [row[1] for row in sources() if row[-1]]
     return current
 
 
@@ -33,11 +36,12 @@ def wait(condition, message):
         time.sleep(.025)
 
 
-def exercise(app):
+def exercise(app, language):
     seq = 0
+    target, trace_path = TARGET, TRACE
 
     def trace():
-        return TRACE.read_text(errors="replace")
+        return trace_path.read_text(errors="replace")
 
     def focused():
         if app.poll() is not None:
@@ -47,7 +51,7 @@ def exercise(app):
         focus = re.findall(r"wl_keyboard[#@]\d+\.(enter|leave)\(", text)
         return (Path(f"/proc/{app.pid}/exe").resolve().name == "xed"
                 and "liblayout_switcher.so" in Path(f"/proc/{app.pid}/maps").read_text()
-                and titles and TARGET.name in titles[-1] and focus and focus[-1] == "enter")
+                and titles and target.name in titles[-1] and focus and focus[-1] == "enter")
 
     def press(name):
         nonlocal seq
@@ -65,7 +69,7 @@ def exercise(app):
         time.sleep(.055)
 
     def expect(lang):
-        group = {"us": "0", "ru": "1"}[lang]
+        group = {"us": "0", "ru": "1", "de": "2"}[lang]
 
         def matches():
             groups = re.findall(r"wl_keyboard[#@]\d+\.modifiers\(.*?, (\d+)\)", trace())
@@ -76,16 +80,60 @@ def exercise(app):
     def save(expected, lang):
         expect(lang)
         press("save")
-        wait(lambda: TARGET.read_text().removesuffix("\n") == expected, "expected " + repr(expected))
+        wait(lambda: target.read_text().removesuffix("\n") == expected, "expected " + repr(expected))
         expect(lang)
-        print("QA SAVED", repr(TARGET.read_text().removesuffix("\n")), lang, flush=True)
+        print("QA SAVED", repr(target.read_text().removesuffix("\n")), lang, flush=True)
         time.sleep(.3)
-        press("all")
-        press("clear")
+        if not language:
+            press("all")
+            press("clear")
 
     wait(focused, "Wayland focus")
     time.sleep(.5)
     expect("us")
+    if language:
+        press("leftshift")
+        expect("ru")
+        press("s")
+        save("ы", "ru")
+        original = app
+        target = TARGET.with_name("layout-second.txt")
+        trace_path = TRACE.with_name("wayland-second")
+        target.touch(exist_ok=False)
+        with trace_path.open("x") as stream:
+            app = sp.Popen([PROGRAM, "run", "--", "xed", "--standalone", target],
+                           env=dict(os.environ, WAYLAND_DEBUG="client"), stderr=stream)
+            try:
+                wait(focused, "second Xed focus")
+                time.sleep(.5)
+                press("rightshift")
+                expect("us")
+                press("holdleft")
+                expect("us")
+                press("s")
+                save("s", "us")
+            finally:
+                app.terminate()
+                app.wait(timeout=4)
+        app, target, trace_path = original, TARGET, TRACE
+        wait(focused, "first Xed focus restored")
+        # No intervening key or source request. Check the original document
+        # changed, so the first save alone cannot satisfy this assertion.
+        expect("ru")
+        press("s")
+        save("ыы", "ru")
+        [index] = [r[2] for r in sources() if r[:2] == ["xkb", "de"]]
+        sp.run(["busctl", "--address=" + os.environ["DBUS_SESSION_BUS_ADDRESS"], "call",
+                "org.Cinnamon", "/org/Cinnamon", "org.Cinnamon", "ActivateInputSourceIndex",
+                "i", str(index)], check=True, timeout=3)
+        expect("de")
+        time.sleep(.25)
+        press("rightshift")
+        expect("de")
+        press("y")
+        save("ыыz", "de")
+        cli("stop")
+        return
     for lang, char in (("ru", "ы"), ("us", "s")):
         press("switch")
         expect(lang)
@@ -121,6 +169,14 @@ def main():
             or os.environ.get("GDK_BACKEND") != "wayland" or "rdinit=/init" not in Path("/proc/cmdline").read_text()):
         raise RuntimeError("Expected disposable guest")
     TARGET.touch(exist_ok=False)
+    language = "layoutqa.language=1" in Path("/proc/cmdline").read_text().split()
+    if language:
+        sp.run(["gsettings", "set", "org.cinnamon.desktop.input-sources", "sources",
+                "[('xkb', 'us'), ('xkb', 'ru'), ('xkb', 'de')]"], check=True, timeout=4)
+        wait(lambda: [r[1] for r in sources() if r[0] == "xkb"] == ["us", "ru", "de"], "three sources")
+        cli("set", "language", "app")
+        cli("set", "tap-shift-left", "ru")
+        cli("set", "tap-shift-right", "en")
     print("QA", cli("--version"))
     print("QA", cli("doctor").replace("\n", " / "))
     cli("set", "notifications", "false")
@@ -131,7 +187,7 @@ def main():
         app = sp.Popen([PROGRAM, "run", "--", "xed", "--standalone", TARGET],
                        env=dict(os.environ, WAYLAND_DEBUG="client"), stderr=stream)
         try:
-            exercise(app)
+            exercise(app, language)
         finally:
             app.terminate()
             app.wait(timeout=4)

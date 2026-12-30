@@ -19,3 +19,9 @@
 .layout-root .result { font-weight:600; font-size:1.1em; }
 .layout-root .notice { padding:8px 12px; border-top: 1px solid alpha(@theme_fg_color,.12); }
 .layout-root button:focus { outline-style:dashed; outline-color:@theme_fg_color; outline-offset:-4px; outline-width:1px; }
+.layout-root .launch { background:#a1efdf; color:#102e36; font-weight:bold; padding:8px 18px; border:1px solid #a1efdf; border-radius:8px; box-shadow:none; text-shadow:none; }
+.layout-root .launch label { color:#102e36; }
+.layout-root .launch:hover { background:#ccfff3; }
+.layout-root .side button:not(.nav) { border-radius:8px; }
+.layout-root .side .hint { padding:5px 10px; font-size:.94em; }
+.layout-root .side .running { color: @theme_fg_color; font-weight:600; }
