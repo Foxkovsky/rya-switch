@@ -530,15 +530,77 @@ class Factory(I.Factory):
         return self.engine
 
 
+def xwayland_lost_ru():
+    """Check for a US map with a missing second group on Xwayland."""
+    import ctypes as c
+    try:
+        x = c.CDLL("libX11.so.6")
+        x.XOpenDisplay.argtypes = [c.c_char_p]
+        x.XOpenDisplay.restype = c.c_void_p
+        x.XCloseDisplay.argtypes = [c.c_void_p]
+        x.XQueryExtension.argtypes = [c.c_void_p, c.c_char_p] + [c.POINTER(c.c_int)] * 3
+        x.XkbKeycodeToKeysym.argtypes = [c.c_void_p, c.c_ubyte, c.c_int, c.c_int]
+        x.XkbKeycodeToKeysym.restype = c.c_ulong
+    except (OSError, AttributeError):
+        return False
+    dpy = x.XOpenDisplay(None)  # separate from the Wayland GDK display
+    if not dpy:
+        return False
+    try:
+        op, ev, err = c.c_int(), c.c_int(), c.c_int()
+        if not x.XQueryExtension(
+                dpy, b"XWAYLAND", c.byref(op),
+                c.byref(ev), c.byref(err)):
+            return False
+        # Confirm several US positions, not just a missing letter or a
+        # different Russian variant. Never read or synthesize key events.
+        return all(x.XkbKeycodeToKeysym(dpy, code, 0, 0) == ord(key)
+                   and x.XkbKeycodeToKeysym(dpy, code, 1, 0) == 0
+                   for code, key in ((24, "q"), (38, "a"), (52, "z")))
+    finally:
+        x.XCloseDisplay(dpy)
+
+
+# A fixed query, independent of application or user input. Reapply the
+# compositor's current map only if its cached pair and selection still match.
+REPAIR_EVAL = """(() => {
+  const m = imports.ui.keyboardManager.getInputSourceManager();
+  const kb = m._keyboardManager;
+  const map = kb?._currentKeymap;
+  const sources = Object.values(m._inputSources || {});
+  if (!imports.gi.Meta.is_wayland_compositor() || sources.length !== 2 ||
+      sources.some(s => s.type !== "xkb") || sources[0].id !== "us" || sources[1].id !== "ru" ||
+      m._disableIBus !== false || m._currentSource?.type !== "xkb" ||
+      m._currentSource.id !== "ru" || kb?._current?.groupIndex !== 1 ||
+      map?.layouts !== "us,ru" || map.variants !== "," ||
+      typeof kb.reapply !== "function") return false;
+  kb.reapply();
+  return true;
+})()"""
+
+
+def repair_xwayland():
+    # Only the local Xwayland spawned by this Cinnamon session. Never
+    # change settings or guess a layout for an unrelated X server.
+    display = os.environ.get("DISPLAY", "")
+    if (re.fullmatch(r":\d+", display) and current() == NAME and cinnamon_layout() == "ru"
+            and cinnamon_metadata('imports.gi.GLib.getenv("DISPLAY")') == display
+            and xwayland_lost_ru()):
+        cinnamon_metadata(REPAIR_EVAL)
+    return False
+
+
 def release(*_):
     LOOP.quit()
     return False
 
 
-def selected(bus, result, *_):
+def selected(bus, result, on_ready=None):
     try:
         if bus.set_global_engine_async_finish(result) and current() == NAME:
             print("ready", flush=True)
+            if on_ready:
+                on_ready()
             return
     except Exception:
         pass
@@ -592,7 +654,7 @@ def main():
                 and cinnamon_suspended() is False):
             suspended = False
             layout = cinnamon_layout()
-            BUS.set_global_engine_async(NAME, 1800, None, selected, None)
+            BUS.set_global_engine_async(NAME, 1800, None, selected, schedule_check)
         return False
 
     def reloaded(*_):
@@ -607,10 +669,32 @@ def main():
             GLib.source_remove(pending)
         pending = GLib.timeout_add(60, resume)
 
+    schedule_check = None
     if layout:
         session_bus = Gio.bus_get_sync(Gio.BusType.SESSION)
         session_bus.signal_subscribe("org.Cinnamon", "org.Cinnamon", "InputSourcesChanged",
                                      "/org/Cinnamon", None, Gio.DBusSignalFlags.NONE, reloaded)
+
+        # IBus may reset on a source change. Wait until both the compositor
+        # and engine settle. No X11 round trip on the key-event path.
+        if (os.environ.get("XDG_SESSION_TYPE") == "wayland" and os.environ.get("WAYLAND_DISPLAY")
+                and os.environ.get("DISPLAY")):
+            timer = 0
+
+            def check_map():
+                nonlocal timer
+                timer = 0
+                return repair_xwayland()
+
+            def schedule_check(*_):
+                nonlocal timer
+                if timer:
+                    GLib.source_remove(timer)
+                timer = GLib.timeout_add(180, check_map)
+
+            session_bus.signal_subscribe(
+                "org.Cinnamon", "org.Cinnamon", "CurrentInputSourceChanged",
+                "/org/Cinnamon", None, Gio.DBusSignalFlags.NONE, schedule_check)
 
     def changed(bus, name):
         nonlocal layout, suspended
@@ -640,7 +724,7 @@ def main():
             if hint and hint[0] == bus.current_input_context() and time.monotonic() <= hint[4]:
                 Engine.reconnected_hint = hint
             Engine.last_hint = None
-            bus.set_global_engine_async(NAME, 1800, None, selected, None)
+            bus.set_global_engine_async(NAME, 1800, None, selected, schedule_check)
         else:
             release()
 
@@ -648,7 +732,7 @@ def main():
     GLib.io_add_watch(sys.stdin, GLib.PRIORITY_DEFAULT, GLib.IO_HUP | GLib.IO_ERR, release)
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, signal.SIGTERM, release)
     try:
-        BUS.set_global_engine_async(NAME, 1800, None, selected, None)
+        BUS.set_global_engine_async(NAME, 1800, None, selected, schedule_check)
         LOOP.run()
     finally:
         if BUS.is_connected():

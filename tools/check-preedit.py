@@ -21,6 +21,7 @@ class Client:
     do_focus_out_id = engine.do_focus_out_id
     focused = engine.focused
     compose = engine.compose
+    remember_context = engine.remember_context
     expire = engine.expire
     forget = engine.forget
     finish_word = engine.finish_word
@@ -38,6 +39,74 @@ class Client:
     fresh = True
     hint = None
     span = None
+
+
+class RepairXwayland(unittest.TestCase):
+    def setUp(self):
+        self.env = {"DISPLAY": ":0"}
+        self.os = SimpleNamespace(environ=self.env)
+        self.current = Mock(return_value=symbols["NAME"])
+        self.layout = Mock(return_value="ru")
+        self.meta = Mock(return_value=":0")
+        self.lost = Mock(return_value=True)
+        self.patch = patch.dict(
+            symbols, os=self.os, current=self.current,
+            cinnamon_layout=self.layout, cinnamon_metadata=self.meta,
+            xwayland_lost_ru=self.lost)
+        self.patch.start()
+        self.addCleanup(self.patch.stop)
+
+    def call(self):
+        return symbols["repair_xwayland"]()
+
+    def test_check_after_engine_selection(self):
+        bus, ready = Mock(), Mock()
+        bus.set_global_engine_async_finish.return_value = True
+        with patch.dict(symbols, release=Mock(), print=Mock()):
+            self.current.return_value = "xkb:us::eng"
+            symbols["selected"](bus, None, ready)
+            ready.assert_not_called()
+            self.current.return_value = symbols["NAME"]
+            symbols["selected"](bus, None, ready)
+            ready.assert_called_once_with()
+
+    def test_repairs_matching_local_display_once(self):
+        for result in (True, False, None):
+            with self.subTest(result=result):
+                self.meta.reset_mock()
+                self.meta.side_effect = [":0", result]
+                self.assertFalse(self.call())
+                self.assertEqual(self.meta.call_count, 2)
+                self.assertEqual(self.meta.call_args.args, (symbols["REPAIR_EVAL"],))
+
+    def test_nonstandard_or_missing_display_is_rejected_without_queries(self):
+        for value in ("", "localhost:0", ":1.0", ":abc", "wayland-0"):
+            self.env["DISPLAY"] = value
+            with self.subTest(display=value):
+                self.meta.reset_mock()
+                self.lost.reset_mock()
+                self.assertFalse(self.call())
+                self.meta.assert_not_called()
+                self.lost.assert_not_called()
+
+    def test_unrelated_sessions_and_healthy_layouts_are_unchanged(self):
+        cases = (
+            ("engine", {"current": Mock(return_value="xkb:us::eng")}),
+            ("layout_none", {"cinnamon_layout": Mock(return_value=None)}),
+            ("layout_us", {"cinnamon_layout": Mock(return_value="us")}),
+            ("different_display",
+             {"cinnamon_metadata": Mock(return_value=":7")}),
+            ("metadata_failed",
+             {"cinnamon_metadata": Mock(return_value=None)}),
+            ("healthy",
+             {"xwayland_lost_ru": Mock(return_value=False)}),
+        )
+        for label, overrides in cases:
+            meta = overrides.get("cinnamon_metadata", self.meta)
+            meta.reset_mock()
+            with self.subTest(case=label), patch.dict(symbols, **overrides):
+                self.assertFalse(self.call())
+                self.assertNotIn((symbols["REPAIR_EVAL"],), [a.args for a in meta.call_args_list])
 
 
 class Composition(unittest.TestCase):
