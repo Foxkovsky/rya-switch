@@ -154,8 +154,11 @@ static BOOL serve(HANDLE in, HANDLE out) {
                        authorized.epoch == session.epoch) {
                 frame[1] = '+';
             } else {
+                // A background tab or unsupported HKL only cancels this word.
+                // Keep the connection while the user's original grant is live.
+                frame[1] = session.epoch && authorized.app == session.app &&
+                           authorized.epoch == session.epoch ? '.' : '-';
                 authorized = (Context){0};
-                frame[1] = '-';
             }
             if (!transfer(out, &size, sizeof(size), TRUE) || !transfer(out, frame, size, TRUE))
                 return FALSE;
