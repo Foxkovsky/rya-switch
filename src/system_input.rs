@@ -1,5 +1,5 @@
 //! Optional per-session IBus connection. Only this process's private socket
-//! carries the candidate word. The regular service socket only sees layout
+//! carries the bounded candidate. The regular service socket only sees layout
 //! commands, as with the other adapters. No keys are read from input devices.
 use crate::{actions, config::Config, ipc};
 use serde::Deserialize;
@@ -238,6 +238,24 @@ fn corrected(
         return None;
     }
     let auto = op == "space";
+    if let Some((head, tail)) = word.split_once(' ') {
+        if auto && let Some(result) = actions::leading_pair(cfg, head, tail, recent) {
+            return Some((result, "RU".into()));
+        }
+        if matches!(op, "undo-prefix" | "undo-pair")
+            && active == "RU"
+            && matches!(head, "и" | "в")
+            && !tail.contains(' ')
+        {
+            let original = if head == "и" { "b" } else { "d" };
+            if op == "undo-prefix" {
+                return Some((format!("{original} {tail}"), active.into()));
+            }
+            let core = tail.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+            let (rest, layout) = actions::preview(cfg, core, "RU", true);
+            return Some((format!("{original} {rest}{}", &tail[core.len()..]), layout));
+        }
+    }
     // The frontend has already matched the exact prior edit, cursor, client
     // and expiry for undo. Delimiters change neither the language nor the body.
     if op == "undo"
@@ -253,9 +271,17 @@ fn corrected(
         && cfg
             .rule(word.trim_end_matches(['!', '?', '.', ',', ':', ';']))
             .is_none()
+        && !word.split(' ').any(|w| cfg.rule(w).is_some())
         && let Some(quoted) = actions::paired_quotes(word, false)
     {
         return Some((quoted, active.into()));
+    }
+    if auto
+        && actions::wait_for_more(cfg, word, recent)
+        && ((active == "EN" && matches!(word, "b" | "d"))
+            || (active == "RU" && word.starts_with(['Э', 'Б'])))
+    {
+        return Some((String::new(), active.into()));
     }
     if !word_keys(word) {
         return None;
@@ -289,7 +315,10 @@ fn decide(
     let mut cfg = Config::load().ok()?;
     let auto = matches!(r.op.as_str(), "space" | "begin");
     if !allowed(&cfg, &r.app, auto)
-        || !matches!(r.op.as_str(), "space" | "manual" | "undo" | "begin")
+        || !matches!(
+            r.op.as_str(),
+            "space" | "manual" | "undo" | "undo-prefix" | "undo-pair" | "begin"
+        )
         || (r.op == "begin" && !r.word.is_empty())
     {
         return None;
@@ -298,14 +327,14 @@ fn decide(
     let (active, session) = snapshot.split_once(' ')?;
     if !matches!(active, "RU" | "EN")
         || !session.starts_with("on ")
-        || ((!r.session.is_empty() || r.op == "undo") && r.session != session)
+        || ((!r.session.is_empty() || r.op.starts_with("undo")) && r.session != session)
     {
         return None;
     }
     if r.op == "begin" {
         return Some((active.into(), session.into()));
     }
-    // System input only changes a single word or its paired delimiters. Never expand a
+    // Only the current bounded input (word, leading initial or quote). Never expand a
     // template, paste anything or run a command in an arbitrary application.
     for key in ["expand", "caps-lock", "double-caps", "double-space"] {
         cfg.options.insert(key.into(), "false".into());
@@ -325,7 +354,7 @@ fn decide(
         format!("layout {active} {next} {session}"),
         if auto {
             "auto"
-        } else if r.op == "undo" {
+        } else if r.op.starts_with("undo") {
             "undo"
         } else {
             "convert"
@@ -349,7 +378,7 @@ mod tests {
         }
         assert_eq!(auto("b", "EN", "rre"), Some(("и".into(), "RU".into())));
         assert_eq!(auto("jn", "EN", ""), Some(("от".into(), "RU".into())));
-        for hint in ["", "e", "x", "ree", "r!r", "rrrr", "β"] {
+        for hint in ["e", "x", "ree", "r!r", "rrrr", "β"] {
             assert_eq!(auto("b", "EN", hint), None);
         }
         for (src, dst) in [("ЭотЭ", "\"от\""), ("ББсловоЮЮ,", "«слово»,")] {
@@ -360,6 +389,46 @@ mod tests {
             );
             assert_eq!(auto(dst, "RU", ""), None);
             assert_eq!(auto(src, "EN", ""), None);
+        }
+    }
+
+    #[test]
+    fn bounded_lookahead_and_undo() {
+        let cfg = Config::default();
+        for (text, lang) in [("b", "EN"), ("d", "EN"), ("Эя напишу в", "RU")] {
+            assert_eq!(
+                corrected(&cfg, text, lang, "space", ""),
+                Some((String::new(), lang.into()))
+            );
+        }
+        for (text, lang) in [
+            ("Это", "RU"),
+            ("Эта", "RU"),
+            ("b test", "EN"),
+            ("d file.txt", "EN"),
+        ] {
+            assert_eq!(corrected(&cfg, text, lang, "space", ""), None, "{text}");
+        }
+        for (src, lang, output, undo) in [
+            (
+                "Эя напишу в кавычкахЭ",
+                "RU",
+                "\"я напишу в кавычках\"",
+                "undo",
+            ),
+            ("b rfr", "EN", "и как", "undo-pair"),
+            ("b rfr,", "EN", "и как,", "undo-pair"),
+            ("b [kt,", "EN", "и хлеб", "undo-pair"),
+            ("d начале", "RU", "в начале", "undo-prefix"),
+        ] {
+            assert_eq!(
+                corrected(&cfg, src, lang, "space", ""),
+                Some((output.into(), "RU".into()))
+            );
+            assert_eq!(
+                corrected(&cfg, output, "RU", undo, ""),
+                Some((src.into(), lang.into()))
+            );
         }
     }
     #[test]

@@ -96,6 +96,14 @@ def exercise(k, cli, env):
     k.type([43, 41, 59, 44, 57, 41, 28, 57, 65])
     check("Клавиша Б внутри слова", "работает ", "ru")
     test["check_prose"](k, clear, check)
+    # A manual XKB switch commits the initial in this client. Its Wayland
+    # proxy cannot reliably retract committed text. Never duplicate it.
+    clear(0)
+    k.type([56, 65])
+    time.sleep(.25)
+    k.prepare(1)
+    k.type([27, 41, 27, 65])
+    check("Ручная смена после b сохраняет исходный ввод", "b как ", "ru")
     clear()
     cli("put", "exceptions", "codex", "all")
     k.type(sample)
@@ -185,4 +193,4 @@ if __name__ == "__main__":
         check(args)
     else:
         with tempfile.TemporaryDirectory(prefix="layout-search-") as root:
-            desk["isolated"](Path(root), args.binary, True, script=__file__, timeout=125)
+            desk["isolated"](Path(root), args.binary, True, script=__file__, timeout=160)

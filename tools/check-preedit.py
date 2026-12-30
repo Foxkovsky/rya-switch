@@ -37,6 +37,7 @@ class Client:
     selected_all = False
     fresh = True
     hint = None
+    span = None
 
 
 class Composition(unittest.TestCase):
@@ -77,11 +78,39 @@ class Composition(unittest.TestCase):
             self.assertIsNone(c.hint, kind)
             self.assertFalse(c.fresh, kind)
 
-    def test_punctuation_and_undo_shape(self):
+    def test_punctuation_and_word_shape(self):
         self.assertEqual(source["WORD"].search("текст ЭотЭ?")[1], "ЭотЭ?")
         self.assertIsNone(source["WORD"].search("текст «от»!"))
-        self.assertEqual(source["QUOTED"].search("текст «от»!")[1], "«от»!")
-        self.assertIsNone(source["QUOTED"].search("file.early«от»!"))
+        self.assertIsNone(source["WORD"].search("file.early«от»!"))
+
+    def test_wait_for_second_word_or_keep_literal_on_timeout(self):
+        c = self.client
+        c.pending = "b"
+        self.request.return_value = ("", "test")
+        self.assertTrue(c.compose(ord(" "), 0))
+        c.commit_text.assert_not_called()
+        self.assertEqual(c.pending, "b ")
+        self.clock.timeout_add.assert_called_once_with(2000, c.expire)
+        c.expire()
+        self.assertEqual(c.commit_text.call_args.args[0].get_text(), "b ")
+        self.request.assert_called_once()
+
+    def test_closing_quote_finishes_without_extra_space(self):
+        c = self.client
+        c.pending = "Эя напишу в кавычках"
+        expected = '"я напишу в кавычках"'
+        self.request.return_value = (expected, "test")
+        self.assertTrue(c.compose(0x01000000 | ord("Э"), source["I"].ModifierType.SHIFT_MASK))
+        self.request.assert_called_once_with(c.app, "space", "Эя напишу в кавычкахЭ", "test")
+        self.assertEqual(c.commit_text.call_args.args[0].get_text(), expected)
+        self.assertFalse(c.pending)
+
+    def test_begin_after_a_russian_question(self):
+        c = self.client
+        c.pending = "работает"
+        self.assertFalse(c.compose(ord("?"), source["I"].ModifierType.SHIFT_MASK))
+        self.assertFalse(c.compose(ord(" "), 0))
+        self.assertTrue(c.fresh and c.boundary)
 
     def test_letter_keys_in_surrounding_text(self):
         for word in ("hf,jnftn", "lj;lm", "[kt,", "'nj", "vj;yj", "привет", "hello"):
@@ -93,6 +122,8 @@ class Composition(unittest.TestCase):
         self.client = c = Client()
         c.commit_text = Mock()
         c.update_preedit_text = Mock()
+        c.update_preedit_text_with_mode = Mock()
+        c.applied = Mock()
         c.get_surrounding_text = Mock()
         self.meta = Mock(return_value=(c.window, True))
         self.clock = SimpleNamespace(timeout_add=Mock(return_value=12), source_remove=Mock())
@@ -112,7 +143,18 @@ class Composition(unittest.TestCase):
         c.commit_text.assert_not_called()
         self.assertEqual((c.typed, c.pending, c.session), (0, "", ""))
 
-    def test_direct_firefox_keeps_only_the_length(self):
+    def test_direct_firefox_keeps_only_the_length_and_checked_span(self):
+        c = self.client
+        c.proxy = False
+        span = c.span = (2, hash("d "), 4, 2, "test")
+        c.do_reset()
+        self.assertEqual(c.span, span)
+        c.do_focus_out_id(c.path)
+        self.assertIsNone(c.span)
+        self.assertEqual(c.typed, 0)
+        c.get_surrounding_text.assert_called_once()
+
+    def test_direct_firefox_keeps_length_without_span(self):
         c = self.client
         c.proxy = False
         c.do_reset()

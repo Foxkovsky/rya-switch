@@ -80,6 +80,10 @@ pub(super) fn warm_up() {
     DICTIONARIES.with(|_| ());
 }
 
+pub(super) fn known_russian(word: &str) -> bool {
+    DICTIONARIES.with_borrow_mut(|pair| pair.as_mut().is_some_and(|p| p.ru.accepts(word)))
+}
+
 fn letter(c: char, english: bool) -> bool {
     if english {
         c.is_ascii_alphabetic()

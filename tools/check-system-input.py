@@ -134,6 +134,36 @@ def check_prose(k, clear, check, *, undo=False):
         clear(1)
         k.type(keys + [65])
         check("Название " + name, name + " ", "us")
+    for keys, typed, result in [
+            ([56, 65, 27, 41, 27, 65], "b rfr ", "и как "),
+            ([56, 65, 44, 29, 44, 65], "b jyj ", "и оно "),
+            ([40, 65, 27, 44, 46, 28, 27, 54, 28, 65], "d rjltrct ", "в кодексе "),
+            ([56, 65, 28, 26, 39, 28, 65], "b test ", "b test ")]:
+        clear(0)
+        k.type(keys)
+        check("Начальная буква " + typed, result, "ru" if result != typed else "us")
+        if undo and result != typed:
+            k.type([30], [37, 64])
+            check("Отмена пары", typed, "us")
+    if undo:
+        clear(0)
+        k.type([56, 65])
+        k.prepare(1)
+        k.type([27, 41, 27, 65])
+        check("Продолжение на русском после b", "и как ", "ru")
+        k.type([30], [37, 64])
+        check("Отмена только начальной буквы", "b как ", "ru")
+    clear(1)
+    k.type([48], [50])
+    k.type([52, 65, 29, 41, 42, 56, 31, 26, 65, 40, 65, 27, 41, 40, 39, 53, 27, 41, 34])
+    k.type([48], [50])
+    if undo:
+        k.type([65])
+        check("Фраза в кавычках", '"я напишу в кавычках" ', "ru")
+        k.type([30], [37, 64])
+        check("Отмена кавычек вокруг фразы", "Эя напишу в кавычкахЭ ", "ru")
+    else:
+        check("Закрытая цитата без пробела", '"я напишу в кавычках"', "ru")
 
 
 def check(args):

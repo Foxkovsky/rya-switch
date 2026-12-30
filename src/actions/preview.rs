@@ -1,7 +1,9 @@
 //! Shared text decisions for the editor, CLI and settings. The caller supplies all input.
 use crate::config::Config;
 
+mod phrase;
 mod recognition;
+pub(crate) use phrase::{leading_pair, wait_for_more};
 
 // Physical keys from the number row through the bottom row, unshifted then shifted.
 const US: &str = concat!(
@@ -154,6 +156,7 @@ pub(crate) fn recent_scripts(prefix: &str) -> String {
                     | "return"
                     | "print"
                     | "план"
+                    | "диск"
                     | "вариант"
                     | "буква"
                     | "клавиша"
@@ -181,23 +184,21 @@ fn short_russian(word: &str, recent: &str) -> bool {
     // One Latin product name inside Russian prose is common. A lone 'b'
     // is also a valid English letter, so require two Russian words.
     match word {
-        "b" => recent.ends_with("rr") || recent == "rre",
+        "b" | "d" => recent.ends_with("rr") || recent == "rre",
         "jn" => recent.is_empty() || recent.ends_with('r') || recent == "rre",
         _ => false,
     }
 }
 
-/// Reversible delimiters around a single Russian word. Keep the inner text
+/// Reversible delimiters around a short Russian phrase. Keep the inner text
 /// and any sentence punctuation verbatim, without a keyboard layout change.
 pub(crate) fn paired_quotes(part: &str, undo: bool) -> Option<String> {
     let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
     for (a, b, c, d) in [("Э", "Э", "\"", "\""), ("ББ", "ЮЮ", "«", "»")] {
         let (open, close, left, right) = if undo { (c, d, a, b) } else { (a, b, c, d) };
         if let Some(inner) = word.strip_prefix(open).and_then(|s| s.strip_suffix(close))
-            && inner.chars().all(russian)
-            && inner.chars().any(char::is_lowercase)
-            && inner.chars().skip(1).all(char::is_lowercase)
-            && !inner.chars().all(|c| matches!(c, 'э' | 'Э'))
+            && phrase::valid_body(inner)
+            && (!inner.contains(' ') || undo || phrase::quote_start(word))
         {
             return Some(format!("{left}{inner}{right}{}", &part[word.len()..]));
         }
@@ -293,7 +294,14 @@ pub(crate) fn preview_with_context(
     let mut result = String::with_capacity(input.len());
     let mut rest = input;
     while !rest.is_empty() {
-        let (part, tail) = rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+        let (mut part, mut tail) =
+            rest.split_at(rest.find(char::is_whitespace).unwrap_or(rest.len()));
+        if cfg.enabled("auto")
+            && tail.starts_with(' ')
+            && let Some(n) = phrase::quoted_len(cfg, part, tail)
+        {
+            (part, tail) = rest.split_at(n);
+        }
         let spaces = tail.trim_start();
         let separator = &tail[..tail.len() - spaces.len()];
         if !part.is_empty() {
@@ -301,13 +309,23 @@ pub(crate) fn preview_with_context(
             let hint = if !result.is_empty()
                 && matches!(
                     part.trim_end_matches(['!', '?', '.', ',', ':', ';']),
-                    "b" | "jn"
+                    "b" | "d" | "jn"
                 ) {
                 context = format!("{recent}{}", recent_scripts(&result));
                 &context[context.len().saturating_sub(3)..]
             } else {
                 recent
             };
+            if matches!(part, "b" | "d")
+                && separator == " "
+                && let Some(after) = spaces.split_whitespace().next()
+                && let Some(pair) = leading_pair(cfg, part, after, hint)
+            {
+                result.push_str(&pair);
+                next = "RU";
+                rest = &spaces[after.len()..];
+                continue;
+            }
             result.push_str(&token(cfg, part, &mut next, hint));
         }
         if separator == "  " && cfg.enabled("double-space") && part.ends_with(char::is_alphabetic) {
@@ -489,6 +507,75 @@ mod tests {
 #[cfg(test)]
 mod short_input {
     use super::*;
+    #[test]
+    fn leading_letters_wait_for_evidence_to_the_right() {
+        let mut cfg = Config::default();
+        for (src, dst) in [
+            ("b rfr ", "и как "),
+            ("b jyj ", "и оно "),
+            ("d rjltrct ", "в кодексе "),
+            (
+                "b как это сейчас работает? b оно точно работает?",
+                "и как это сейчас работает? и оно точно работает?",
+            ),
+            ("d начале", "в начале"),
+        ] {
+            assert_eq!(preview(&cfg, src, "EN", false).0, dst, "{src}");
+        }
+        for src in [
+            "b",
+            "d",
+            "b test",
+            "d drive",
+            "plan b как",
+            "a + b как",
+            "git b как",
+            "диск d называется",
+            "b = 10",
+            "d file.txt",
+            "B как",
+            "d как_дела",
+        ] {
+            assert_eq!(preview(&cfg, src, "EN", false).0, src, "{src}");
+        }
+        cfg.lists
+            .entry("rules".into())
+            .or_default()
+            .insert("b".into(), "keep".into());
+        assert_eq!(preview(&cfg, "b как", "EN", false).0, "b как");
+    }
+
+    #[test]
+    fn paired_quotes_can_enclose_a_short_phrase() {
+        let mut cfg = Config::default();
+        for (src, dst) in [
+            ("Эя напишу в кавычкахЭ", "\"я напишу в кавычках\""),
+            ("тут Эдва словаЭ.", "тут \"два слова\"."),
+            ("Эдва словаЭ\nтекст", "\"два слова\"\nтекст"),
+            ("ББПривет мирЮЮ!", "«Привет мир»!"),
+        ] {
+            assert_eq!(
+                preview(&cfg, src, "RU", false),
+                (dst.into(), "RU".into()),
+                "{src}"
+            );
+        }
+        for src in [
+            "Это пример",
+            "Эя напишу",
+            "Эя  пишуЭ",
+            "Эя\nпишуЭ",
+            "Эя тут\u{2003}пишуЭ",
+            "Эраз два три четыре пять шесть семь восемь девятьЭ",
+            "Эя тутЮЮ",
+            "Эфайл /путьЭ",
+        ] {
+            assert_eq!(preview(&cfg, src, "RU", false).0, src, "{src}");
+        }
+        cfg.options.insert("auto".into(), "false".into());
+        assert_eq!(preview(&cfg, "Эдва словаЭ", "RU", false).0, "Эдва словаЭ");
+    }
+
     #[test]
     fn short_russian_words_need_a_safe_context() {
         let mut cfg = Config::default();

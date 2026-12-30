@@ -20,8 +20,6 @@ LETTER_KEYS = "`~[]{};:'\",.<>"
 KEY_CLASS = "[A-Za-zА-Яа-яЁё" + re.escape(LETTER_KEYS) + "]"
 WORD_KEY = re.compile(KEY_CLASS)
 WORD = re.compile(r"(?:^|\s)(" + KEY_CLASS + r"{1,64}[!?]*)\Z")
-# Guillemets can only be the result of our previous edit, never a trigger.
-QUOTED = re.compile(r"(?:^|\s)(«[А-Яа-яЁё]+»[.,:;!?]*)\Z")
 CTRL_ALT = I.ModifierType.CONTROL_MASK | I.ModifierType.MOD1_MASK
 MODIFIERS = CTRL_ALT | I.ModifierType.SHIFT_MASK | I.ModifierType.MOD5_MASK | I.ModifierType.SUPER_MASK | I.ModifierType.MOD4_MASK
 EXCLUDED = {"layout-switcher", "gnome-terminal-server", "x-terminal-emulator", "tilix",
@@ -74,7 +72,7 @@ def current():
 
 def script(word):
     word = word.rstrip("!?,.:;")
-    if word.lower() in {"class", "const", "return", "print", "план", "вариант",
+    if word.lower() in {"class", "const", "return", "print", "план", "диск", "вариант",
                         "буква", "клавиша", "переменная", "витамин"}:
         return "x"
     if re.fullmatch("[А-Яа-яЁё]+", word):
@@ -111,6 +109,7 @@ class Engine(I.Engine):
     typed = 0
     protected = False
     undo = None
+    span = None
     # Cinnamon replaces the whole engine on a layout change. Keep no input
     # string, only a one-use match for the same client, context and position.
     last_edit = None
@@ -179,7 +178,18 @@ class Engine(I.Engine):
             # One bounded retry. Reset/FocusOut cancels this callback.
             self.timer = GLib.timeout_add(80, self.expire, False)
         elif active:
-            self.finish_word(self.pending)
+            # A closed quote at the end of a draft needs no extra space.
+            # Never complete an unfinished phrase just because typing stopped.
+            word = self.pending
+            if (word.startswith(("Э", "ББ")) and
+                    word.rstrip("!?,.:;").endswith(("Э", "ЮЮ"))):
+                result = request(self.app, "space", word, self.session)
+                if not self.focused():
+                    self.forget()
+                    return False
+                if result and result[0] and result[0].startswith(('"', '«')):
+                    word = result[0]
+            self.finish_word(word)
         else:
             self.forget()
         return False
@@ -230,6 +240,20 @@ class Engine(I.Engine):
                 if self.hint and (self.hint[0] != self.session or time.monotonic() > self.hint[1]):
                     self.hint = None
             self.pending += char
+            # Finish a complete multiword quote on its closing delimiter,
+            # even if the next key is Return or focus leaves immediately.
+            if (" " in self.pending and
+                    ((char == "Э" and self.pending.startswith("Э")) or
+                     (self.pending.startswith("ББ") and self.pending.endswith("ЮЮ")))):
+                result = request(self.app, "space", self.pending, self.session)
+                if not self.focused():
+                    self.forget()
+                    self.boundary = False
+                    return False
+                if result and result[0].startswith(('"', '«')):
+                    self.finish_word(result[0])
+                    self.boundary = False
+                    return True
         elif not mods and key == I.KEY_BackSpace:
             self.pending = self.pending[:-1]
             if not self.pending:
@@ -241,30 +265,39 @@ class Engine(I.Engine):
             manual = mods == CTRL_ALT
             recent = self.hint[2] if self.hint else ("" if self.fresh else "x")
             result = request(self.app, "manual" if manual else "space", word, self.session,
-                             recent if not manual and word in ("b", "jn") else "")
-            if self.focused():
+                             recent if not manual and word.partition(" ")[0] in ("b", "d", "jn") else "")
+            if not self.focused():
+                self.boundary = False
+                self.forget()
+                return False
+            if result and not result[0] and not manual:
+                # The space is visible as part of the preedit. A reset or
+                # focus-out still belongs to the client under COMMIT mode.
+                self.pending += " "
+            else:
                 self.boundary = not manual
-                output = result[0] if result else word
+                output = result[0] if result and result[0] else word
                 session = self.session
                 self.finish_word(output + ("" if manual else " "))
                 if not manual:
-                    self.hint = (session, time.monotonic() + 15, (recent + script(output))[-3:])
+                    markers = recent + recent_scripts(output)
+                    self.hint = (session, time.monotonic() + 15, markers[-3:])
                     if self.proxy:
                         Engine.last_hint = (self.path, self.app, self.window, self.hint, time.monotonic() + 5)
                 if result:
                     self.applied()
                 return not manual or result is not None
-            self.boundary = False
-            self.forget()
-            return False
         else:
             self.boundary = delimiter
-            self.hint = None
+            sentence = (char in ("!", "?") and not mods & ~I.ModifierType.SHIFT_MASK
+                        and script(self.pending) == "r")
             self.finish_word(self.pending)
+            self.fresh = sentence
             return False
         if self.timer:
             GLib.source_remove(self.timer)
-        self.timer = GLib.timeout_add(900, self.expire)
+        delay = 2000 if " " in self.pending else 900
+        self.timer = GLib.timeout_add(delay, self.expire)
         self.update_preedit_text_with_mode(I.Text.new_from_string(self.pending), len(self.pending),
                                            True, I.PreeditFocusMode.COMMIT)
         return True
@@ -272,18 +305,19 @@ class Engine(I.Engine):
     def clear(self):
         self.forget()
         self.undo = None
+        self.span = None
         self.typed = 0
 
     def do_reset(self):
         # Firefox resets the IM context after every character in a textarea.
-        # Keep only the length until the next boundary in that same context.
+        # Keep only counters and the checked cursor fingerprint.
         keep_length = not self.composing() and self.app in ("firefox", "firefox-bin")
-        typed = self.typed
+        typed, span = self.typed, self.span
         if self.hint:
             Engine.last_hint = None
         self.clear()
         if keep_length:
-            self.typed = typed
+            self.typed, self.span = typed, span
         self.request_context()
 
     def request_context(self):
@@ -368,7 +402,7 @@ class Engine(I.Engine):
             self.hint = hint[3]
         # A Wayland text-input proxy may advertise surrounding text even
         # when the actual editor provides a stale or synthetic document.
-        # In that case compose only the current word, never delete text.
+        # In that case compose only the pending input, never delete text.
         if self.composing():
             if self.caps & I.Capabilite.PREEDIT_TEXT and self.caps & I.Capabilite.FOCUS:
                 try:
@@ -392,19 +426,21 @@ class Engine(I.Engine):
             self.typed = min(65, self.typed + 1) if (
                 not mods & ~I.ModifierType.SHIFT_MASK and
                 (WORD_KEY.fullmatch(char) or (self.typed and char in ("!", "?")))) else 0
+            if not self.typed:
+                self.span = None
             return False
-        typed, previous = self.typed, self.undo
+        typed, previous, span = self.typed, self.undo, self.span
         if op == "undo" and not previous and saved and saved[:2] == (self.path, self.app):
             previous = saved[2]
         self.clear()
         try:
-            return self.replace(op, typed, previous)
+            return self.replace(op, typed, previous, span)
         except Exception:
             # Don't write exception details containing client data to stderr.
             self.clear()
             return False
 
-    def replace(self, op, typed, previous):
+    def replace(self, op, typed, previous, span=None):
         text, pos, anchor = self.get_surrounding_text()
         if pos != anchor or pos <= 0 or not text:
             return False
@@ -413,22 +449,31 @@ class Engine(I.Engine):
             return False
         prefix = value[max(0, pos - 66):pos]
         tail = " " if op == "undo" and prefix.endswith(" ") else ""
-        match = WORD.search(prefix.removesuffix(tail))
-        if op == "undo" and not match:
-            match = QUOTED.search(prefix.removesuffix(tail))
-        if not match:
-            return False
-        word = match[1]
-        if op == "space" and typed != len(word):
-            return False
+        body = prefix.removesuffix(tail)
+        undo = op == "undo"
         session = ""
-        if op == "undo":
+        if undo:
             if not previous or previous[:2] != (pos, hash(prefix)) or time.monotonic() > previous[2]:
                 return False
-            session = previous[3]
+            session, length, op = previous[3:]
+            word = body[-length:]
+        else:
+            match = WORD.search(body)
+            if not match or (op == "space" and typed != len(match[1])):
+                return False
+            word = match[1]
+            if op == "space" and span:
+                # Only extend text typed in this context, never a pre-existing
+                # phrase next to the cursor. No prior text is kept by GTK.
+                start = pos - typed
+                if (start == span[0] and time.monotonic() <= span[2]
+                        and hash(value[max(0, start - 66):start]) == span[1]
+                        and span[3] + typed <= 64):
+                    word = body[-(span[3] + typed):]
+                    session = span[4]
         if BUS.current_input_context() != self.path:
             return False
-        recent = recent_scripts(prefix[:match.start(1)]) if op == "space" and word in ("b", "jn") else ""
+        recent = recent_scripts(body[:-len(word)]) if op == "space" and word.partition(" ")[0] in ("b", "d", "jn") else ""
         result = request(self.app, op, word, session, recent)
         if not result:
             return False
@@ -437,15 +482,23 @@ class Engine(I.Engine):
         # global BackSpace, fake keystrokes or a clipboard fallback here.
         if BUS.current_input_context() != self.path:
             return False
+        if not replacement:
+            if op == "space":
+                self.span = (pos + 1, hash((prefix + " ")[-66:]), time.monotonic() + 8,
+                             len(word) + 1, epoch)
+            return False
         new = replacement + (" " if op == "space" else tail)
         count = len(word) + len(tail)
         self.delete_surrounding_text(-count, count)
         self.commit_text(I.Text.new_from_string(new))
         self.applied()
-        if op != "undo":
+        if not undo:
             end = pos - count + len(new)
             sent = (value[max(0, end - 66):pos-count] + new)[-66:]
-            self.undo = (end, hash(sent), time.monotonic() + 8, epoch)
+            reverse = "undo"
+            if word.startswith(("b ", "d ")):
+                reverse = "undo-prefix" if word[2:] == replacement[2:] else "undo-pair"
+            self.undo = (end, hash(sent), time.monotonic() + 8, epoch, len(replacement), reverse)
             Engine.last_edit = (self.path, self.app, self.undo)
         return True
 
