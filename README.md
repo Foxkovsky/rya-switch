@@ -12,7 +12,7 @@
 
 **Layout Switcher** — переключатель раскладки RU ↔ EN для Linux на Rust. В нативном окне можно проверить слово и настроить правила. Трей и терминал управляют тем же экземпляром программы.
 
-[Установка](docs/install.md) · [Руководство](docs/guide.md) · [Настройки и команды](docs/settings.md) · [Испытания 0.4.0](docs/applications.md) · [Матрица функций](docs/features.md) · [Журнал](docs/progress.md) · [Этапы](https://github.com/Foxkovsky/layout-switcher/milestones)
+[Установка](docs/install.md) · [Руководство](docs/guide.md) · [Настройки и команды](docs/settings.md) · [Испытания 0.4.0](docs/applications.md) · [Проверенные системы](docs/environments.md) · [Матрица функций](docs/features.md) · [Журнал](docs/progress.md) · [Этапы](https://github.com/Foxkovsky/layout-switcher/milestones)
 
 > **Бета 0.4.0 для Linux Mint 27, x86-64.** Нажмите «Открыть Xed» и наберите `ghbdtn` с пробелом. Получится `привет`, следующую букву можно сразу печатать по-русски. Проверено в X11 и в отдельной ВМ с Cinnamon Wayland. Для Bash доступна [отдельная привязка](docs/guide.md#отдельная-сессия-bash).
 
