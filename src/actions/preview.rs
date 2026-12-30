@@ -492,6 +492,12 @@ mod short_input {
             ("кгые", "rust"),
             ("Кгые", "Rust"),
             ("кгые быстрый.", "rust быстрый."),
+            ("d nhtt", "в трее"),
+            ("d nhtt иконка", "в трее иконка"),
+            ("Nhtq", "Трей"),
+            ("nhtz", "трея"),
+            ("nhttv", "треем"),
+            ("nht.", "трею"),
             ("f nen оно работает?", "а тут оно работает?"),
             ("f nen,", "а тут,"),
             ("b nen", "и тут"),
@@ -513,6 +519,8 @@ mod short_input {
             "ctrl f тут",
             "f = 42",
             "f nen.py",
+            "NHTT",
+            "nhtt.py",
             "кгые.rs",
             "КГЫЕ",
             "кГые",
@@ -524,13 +532,14 @@ mod short_input {
         ] {
             assert_eq!(preview(&cfg, src, "RU", false).0, src, "{src}");
         }
-        for word in ["кгые", "nen"] {
+        for word in ["кгые", "nen", "nhtt"] {
             cfg.lists
                 .entry("rules".into())
                 .or_default()
                 .insert(word.into(), "keep".into());
         }
         assert_eq!(preview(&cfg, "кгые", "RU", false).0, "кгые");
+        assert_eq!(preview(&cfg, "d nhtt", "EN", false).0, "d nhtt");
         assert_eq!(preview(&cfg, "f nen", "EN", false).0, "f nen");
         cfg.lists
             .get_mut("rules")

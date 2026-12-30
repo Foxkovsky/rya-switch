@@ -60,7 +60,7 @@ pub(super) fn candidate<'a>(
     learned: bool,
     contextual: bool,
 ) -> Option<Candidate<'a>> {
-    let trusted = (!english && product_name(mapped)) || learned;
+    let trusted = learned || technical_term(mapped, english);
     if !eligible(input, english, trusted || contextual)
         || !mapped.chars().all(|c| letter(c, !english))
     {
@@ -74,9 +74,24 @@ pub(super) fn candidate<'a>(
     })
 }
 
-// Technical terms missing from en_US or blocked by the short-word filter.
+// Technical terms missing from the dictionaries or blocked by short-word checks.
 // Preserve casing and the source-word veto even for these exact targets.
-fn product_name(word: &str) -> bool {
+fn technical_term(word: &str, from_english: bool) -> bool {
+    if from_english {
+        return matches!(
+            word,
+            "трей"
+                | "Трей"
+                | "трея"
+                | "Трея"
+                | "трее"
+                | "Трее"
+                | "треем"
+                | "Треем"
+                | "трею"
+                | "Трею"
+        );
+    }
     ["opencode", "deepseek", "rust"]
         .iter()
         .any(|name| word.eq_ignore_ascii_case(name))

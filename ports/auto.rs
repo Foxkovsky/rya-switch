@@ -297,6 +297,7 @@ mod tests {
     fn context_can_extend_a_single_replacement_to_the_initial() {
         for (line, expected, width) in [
             ("f nen ", "а тут ", 6),
+            ("d nhtt ", "в трее ", 7),
             ("b rfr ", "и как ", 6),
             ("вот f nfv, ", "вот а там, ", 7),
             ("d yfxfkt ", "в начале ", 9),

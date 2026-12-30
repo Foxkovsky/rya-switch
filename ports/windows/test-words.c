@@ -14,6 +14,7 @@ static const struct Sample {
     {L"ghbdtn ", L"привет ", 0}, {L"Ghbdtn ", L"Привет ", 0},
     {L"руддщ ", L"hello ", 1}, {L"кгые ", L"rust ", 1},
     {L"щзутсщву ", L"opencode ", 1}, {L"вуузыуул ", L"deepseek ", 1},
+    {L"d nhtt ", L"в трее ", 0}, {L"NHTT ", L"NHTT ", 0},
     {L"f nen ", L"а тут ", 0}, {L"lj;lm ", L"дождь ", 0},
     {L"[kt, ", L"хлеб ", 0}, {L"nhfrnjh ", L"трактор ", 0},
     {L"test ", L"test ", 0}, {L"her ", L"her ", 0}, {L"рук ", L"рук ", 1},
