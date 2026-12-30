@@ -1,362 +1,212 @@
-// Optional adapter for editable Chromium surfaces. UI Automation belongs on
-// its own MTA thread. Never subscribe to keyboard events or fetch Value.Value.
+// Chromium Native Messaging host. The extension owns the edit and undo.
+// Never poll document text, inject keys, or print diagnostics on these pipes.
 #define _WIN32_WINNT 0x0A00
 #define WIN32_LEAN_AND_MEAN
-#define COBJMACROS
-#include <windows.h>
-#include <wchar.h>
-#include <objbase.h>
-#include <oleauto.h>
-#include <initguid.h>
-#include <uiautomationclient.h>
+#include "web.h"
 #include "auto.h"
 #include "rya.h"
 #include "spell.h"
-#include "web.h"
+#include <string.h>
+#include <wchar.h>
 
-enum { LIMIT = 256, RUSSIAN = 0x0419 };
+#define ORIGIN L"chrome-extension://omjgelfcnoikbjkkcgmpkphfhaglkmmi/"
+enum { LIMIT = 256, MAX_FRAME = 3 + LIMIT * 4, ACK_MS = 1000, RU = 0x0419 };
 
 typedef struct {
-    HWND root, field;
+    HWND app, window, focus;
+    DWORD_PTR epoch;
     DWORD pid, tid;
-    HKL layout;
-    IUIAutomationElement *element;
-    IUIAutomationTextPattern *text;
-    IUIAutomationTextRange *caret;
-    int offset;
-} Field;
+    HKL layout, target;
+} Context;
 
-static LONG volatile generation;
-static PVOID volatile owner;
-
-static void report_error(LONG id, BOOL interrupted) {
-    if (InterlockedCompareExchange(&generation, 0, 0) == id)
-        PostMessageW((HWND)InterlockedCompareExchangePointer(&owner, NULL, NULL),
-                     WM_RYA_WEB_ERROR, (WPARAM)id, interrupted);
+static BOOL browser_process(DWORD pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return FALSE;
+    WCHAR path[1024];
+    DWORD size = ARRAYSIZE(path);
+    BOOL ok = QueryFullProcessImageNameW(process, 0, path, &size);
+    CloseHandle(process);
+    if (!ok) return FALSE;
+    const WCHAR *name = wcsrchr(path, L'\\');
+    return name && (!_wcsicmp(name, L"\\chrome.exe") || !_wcsicmp(name, L"\\msedge.exe") ||
+                    !_wcsicmp(name, L"\\chromium.exe"));
 }
 
-BOOL web_error_is_current(WPARAM id) {
-    return InterlockedCompareExchange(&generation, 0, 0) == (LONG)id;
-}
-
-static BOOL active(LONG id) {
-    return InterlockedCompareExchange(&generation, 0, 0) == id;
-}
-
-static void clear(Field *f) {
-    if (f->caret) IUIAutomationTextRange_Release(f->caret);
-    if (f->text) IUIAutomationTextPattern_Release(f->text);
-    if (f->element) IUIAutomationElement_Release(f->element);
-    *f = (Field){0};
-}
-
-static BOOL foreground(Field *f) {
-    HWND root = GetForegroundWindow();
-    DWORD pid = 0, tid = root ? GetWindowThreadProcessId(root, &pid) : 0;
-    GUITHREADINFO info = {0};
-    info.cbSize = sizeof(info);
-    if (!tid || pid == GetCurrentProcessId() || !GetGUIThreadInfo(tid, &info) ||
-        info.hwndActive != root || !info.hwndFocus || info.hwndCapture ||
-        info.flags & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE)) return FALSE;
-    HWND field = info.hwndFocus;
-    WCHAR cls[64];
-    if (GetWindowThreadProcessId(field, NULL) != tid || GetAncestor(field, GA_ROOT) != root ||
-        !IsWindowVisible(field) || !IsWindowEnabled(field) || !IsWindowUnicode(field) ||
-        !RealGetWindowClassW(field, cls, 64) || wcscmp(cls, L"Chrome_WidgetWin_1")) return FALSE;
-    HKL layout = GetKeyboardLayout(tid);
-    if (!rya_standard_layout(layout)) return FALSE;
-    f->root = root;
-    f->field = field;
-    f->pid = pid;
-    f->tid = tid;
-    f->layout = layout;
+static BOOL permission(Context *ctx) {
+    HWND app = FindWindowW(RYA_WINDOW_CLASS, NULL);
+    DWORD_PTR epoch = 0;
+    if (!app || !SendMessageTimeoutW(app, WM_RYA_WEB_STATE, 0, 0,
+            SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT, 45, &epoch) || !epoch)
+        return FALSE;
+    ctx->app = app;
+    ctx->epoch = epoch;
     return TRUE;
 }
 
-static BOOL same_host(const Field *a, const Field *b) {
-    return a->root == b->root && a->field == b->field && a->pid == b->pid &&
-           a->tid == b->tid && a->layout == b->layout;
+static BOOL context(Context *ctx) {
+    if (!permission(ctx)) return FALSE;
+    HWND window = GetForegroundWindow();
+    DWORD pid = 0, tid = window ? GetWindowThreadProcessId(window, &pid) : 0;
+    WCHAR cls[64];
+    GUITHREADINFO info = {0};
+    info.cbSize = sizeof(info);
+    if (!tid || !RealGetWindowClassW(window, cls, ARRAYSIZE(cls)) ||
+        wcscmp(cls, L"Chrome_WidgetWin_1") || !browser_process(pid) ||
+        !GetGUIThreadInfo(tid, &info) || info.hwndActive != window || !info.hwndFocus ||
+        info.hwndCapture || info.flags & (GUI_INMENUMODE | GUI_INMOVESIZE | GUI_POPUPMENUMODE) ||
+        GetWindowThreadProcessId(info.hwndFocus, NULL) != tid ||
+        GetAncestor(info.hwndFocus, GA_ROOT) != window ||
+        !IsWindowVisible(info.hwndFocus) || !IsWindowEnabled(info.hwndFocus)) return FALSE;
+    HKL layout = GetKeyboardLayout(tid);
+    HKL target = rya_standard_layout(layout) ? rya_opposite(layout) : NULL;
+    if (!target || GetForegroundWindow() != window) return FALSE;
+    *ctx = (Context){ctx->app, window, info.hwndFocus, ctx->epoch, pid, tid, layout, target};
+    return TRUE;
 }
 
-static BOOL same_element(IUIAutomation *client, const Field *f, IUIAutomationElement *e) {
-    BOOL same = FALSE;
-    return f->element && e &&
-        SUCCEEDED(IUIAutomation_CompareElements(client, f->element, e, &same)) && same;
+static BOOL current(const Context *before, ULONGLONG start) {
+    Context now;
+    return before->target && GetTickCount64() - start < ACK_MS && context(&now) &&
+           before->app == now.app && before->epoch == now.epoch &&
+           before->window == now.window && before->focus == now.focus &&
+           before->pid == now.pid && before->tid == now.tid &&
+           before->layout == now.layout && before->target == now.target &&
+           GetTickCount64() - start < ACK_MS;
 }
 
-static BOOL editable(IUIAutomationElement *e) {
-    CONTROLTYPEID type = 0;
-    BOOL focused = FALSE, enabled = FALSE, readonly = TRUE;
-    VARIANT pwd;
-    VariantInit(&pwd);
-    // Ignore UIA's default false if the provider cannot identify password fields.
-    BOOL plain = SUCCEEDED(IUIAutomationElement_GetCurrentPropertyValueEx(
-        e, UIA_IsPasswordPropertyId, TRUE, &pwd)) &&
-        V_VT(&pwd) == VT_BOOL && V_BOOL(&pwd) == VARIANT_FALSE;
-    VariantClear(&pwd);
-    if (!plain || FAILED(IUIAutomationElement_get_CurrentControlType(e, &type)) ||
-        type != UIA_EditControlTypeId ||
-        FAILED(IUIAutomationElement_get_CurrentHasKeyboardFocus(e, &focused)) || !focused ||
-        FAILED(IUIAutomationElement_get_CurrentIsEnabled(e, &enabled)) || !enabled) return FALSE;
-    IUIAutomationValuePattern *value = NULL;
-    if (FAILED(IUIAutomationElement_GetCurrentPatternAs(e, UIA_ValuePatternId,
-          &IID_IUIAutomationValuePattern, (void **)&value)) || !value) return FALSE;
-    HRESULT hr = IUIAutomationValuePattern_get_CurrentIsReadOnly(value, &readonly);
-    IUIAutomationValuePattern_Release(value);
-    return SUCCEEDED(hr) && !readonly;
-}
-
-static IUIAutomationTextRange *selection(const Field *f) {
-    IUIAutomationTextRangeArray *ranges = NULL;
-    IUIAutomationTextRange *range = NULL;
-    int n = 0;
-    if (SUCCEEDED(IUIAutomationTextPattern_GetSelection(f->text, &ranges)) && ranges) {
-        if (SUCCEEDED(IUIAutomationTextRangeArray_get_Length(ranges, &n)) && n == 1)
-            IUIAutomationTextRangeArray_GetElement(ranges, 0, &range);
-        IUIAutomationTextRangeArray_Release(ranges);
+// Native Messaging uses little-endian uint32 byte counts on Windows.
+// Pipe reads can split even the length prefix. No CRT newline translation.
+static BOOL transfer(HANDLE pipe, void *data, DWORD size, BOOL writing) {
+    BYTE *cursor = data;
+    while (size) {
+        DWORD done = 0;
+        BOOL ok = writing ? WriteFile(pipe, cursor, size, &done, NULL)
+                          : ReadFile(pipe, cursor, size, &done, NULL);
+        if (!ok || !done) return FALSE;
+        cursor += done;
+        size -= done;
     }
-    return range;
+    return TRUE;
 }
 
-static BOOL extend(IUIAutomationTextRange *range, int width, int *moved) {
-    return SUCCEEDED(IUIAutomationTextRange_MoveEndpointByUnit(
-        range, TextPatternRangeEndpoint_Start, TextUnit_Character, -width, moved));
-}
-
-static BOOL position(IUIAutomation *client, Field *f) {
-    if (FAILED(IUIAutomation_GetFocusedElement(client, &f->element)) || !f->element ||
-        !editable(f->element) || FAILED(IUIAutomationElement_GetCurrentPatternAs(
-            f->element, UIA_TextPatternId, &IID_IUIAutomationTextPattern, (void **)&f->text)) ||
-        !f->text) return FALSE;
-    f->caret = selection(f);
-    int d = 0;
-    IUIAutomationTextRange *doc = NULL;
-    if (!f->caret || FAILED(IUIAutomationTextRange_CompareEndpoints(f->caret,
-            TextPatternRangeEndpoint_Start, f->caret, TextPatternRangeEndpoint_End, &d)) || d ||
-        FAILED(IUIAutomationTextPattern_get_DocumentRange(f->text, &doc)) || !doc) return FALSE;
-    // Chromium can put an end caret at the start of the next accessibility
-    // node. Never use a long backwards move to obtain text: it can span fields.
-    BSTR data = NULL;
-    BOOL ok = SUCCEEDED(IUIAutomationTextRange_CompareEndpoints(doc,
-        TextPatternRangeEndpoint_End, f->caret, TextPatternRangeEndpoint_End, &d)) && d <= 0 &&
-        SUCCEEDED(IUIAutomationTextRange_GetText(doc, LIMIT + 1, &data)) &&
-        SysStringLen(data) <= LIMIT;
-    if (ok) f->offset = (int)SysStringLen(data);
-    if (data) {
-        SecureZeroMemory(data, SysStringByteLen(data));
-        SysFreeString(data);
-    }
-    IUIAutomationTextRange_Release(doc);
-    return ok;
-}
-
-// Bind every read to this editor's own document range, including the final
-// verification. Never extend a range into adjacent controls on the page.
-static BOOL read_range(const Field *f, IUIAutomationTextRange *range, WCHAR *out, int count) {
-    IUIAutomationTextRange *doc = NULL;
-    if (FAILED(IUIAutomationTextPattern_get_DocumentRange(f->text, &doc)) || !doc) return FALSE;
-    BSTR data = NULL;
-    int start = 0;
-    // Keep the original caret affinity for Select. Reading from a *copy*
-    // whose end is clamped to the document avoids crossing a UIA boundary.
-    IUIAutomationTextRange *copy = NULL;
-    BOOL ok = SUCCEEDED(IUIAutomationTextRange_CompareEndpoints(doc,
-        TextPatternRangeEndpoint_Start, range, TextPatternRangeEndpoint_Start, &start)) &&
-        start <= 0 && SUCCEEDED(IUIAutomationTextRange_Clone(range, &copy)) && copy &&
-        SUCCEEDED(IUIAutomationTextRange_MoveEndpointByRange(copy,
-            TextPatternRangeEndpoint_End, doc, TextPatternRangeEndpoint_End)) &&
-        SUCCEEDED(IUIAutomationTextRange_GetText(copy, count + 1, &data)) &&
-        data && SysStringLen(data) == (UINT)count && wcslen(data) == (size_t)count;
-    if (copy) IUIAutomationTextRange_Release(copy);
-    if (ok) memcpy(out, data, count * sizeof(*out));
-    if (data) {
-        SecureZeroMemory(data, SysStringByteLen(data));
-        SysFreeString(data);
-    }
-    IUIAutomationTextRange_Release(doc);
-    return ok;
-}
-
-static BOOL live(IUIAutomation *client, const Field *f, LONG id) {
-    Field host = {0};
-    IUIAutomationElement *now = NULL;
-    BOOL ok = active(id) && foreground(&host) && same_host(f, &host) &&
-        SUCCEEDED(IUIAutomation_GetFocusedElement(client, &now)) &&
-        same_element(client, f, now) && editable(now);
-    if (now) IUIAutomationElement_Release(now);
-    return ok;
-}
-
-static BOOL selected(const Field *f, IUIAutomationTextRange *expected) {
-    IUIAutomationTextRange *actual = selection(f);
-    if (!actual) return FALSE;
-    BOOL same = FALSE;
-    HRESULT hr = IUIAutomationTextRange_Compare(expected, actual, &same);
-    // Chromium may normalise the final caret to a neighbouring node
-    // when it applies Select. Accept only the same start and exact text.
-    if (SUCCEEDED(hr) && !same && expected != f->caret) {
-        int d = 0;
-        BSTR a = NULL, b = NULL;
-        same = SUCCEEDED(IUIAutomationTextRange_CompareEndpoints(actual,
-            TextPatternRangeEndpoint_Start, expected, TextPatternRangeEndpoint_Start, &d)) &&
-            !d && SUCCEEDED(IUIAutomationTextRange_GetText(expected, 56, &a)) &&
-            SUCCEEDED(IUIAutomationTextRange_GetText(actual, 56, &b)) && a && b &&
-            SysStringLen(a) && SysStringLen(a) < 56 && SysStringLen(a) == SysStringLen(b) &&
-            !wmemcmp(a, b, SysStringLen(a));
-        if (a) { SecureZeroMemory(a, SysStringByteLen(a)); SysFreeString(a); }
-        if (b) { SecureZeroMemory(b, SysStringByteLen(b)); SysFreeString(b); }
-    }
-    IUIAutomationTextRange_Release(actual);
-    return SUCCEEDED(hr) && same;
-}
-
-static BOOL idle_since(DWORD time) {
-    LASTINPUTINFO li = {sizeof(li), 0};
-    return GetLastInputInfo(&li) && time == li.dwTime;
-}
-
-// Collapse only a selection we can positively identify as our own.
-static void cancel_selection(IUIAutomation *client, const Field *f, IUIAutomationTextRange *word) {
-    IUIAutomationElement *current = NULL;
-    if (SUCCEEDED(IUIAutomation_GetFocusedElement(client, &current)) && current) {
-        if (same_element(client, f, current) && editable(current) && selected(f, word))
-            IUIAutomationTextRange_Select(f->caret);
-        IUIAutomationElement_Release(current);
-    }
-}
-
-static void correct(IUIAutomation *client, const Field *f, LONG id, DWORD time) {
-    IUIAutomationTextRange *word = NULL;
-    WCHAR original[LIMIT] = {0}, changed[LIMIT] = {0}, current[LIMIT] = {0};
-    int moved = 0, n = f->offset;
-    HKL target = rya_opposite(f->layout);
-    if (n < 4 || !target || !live(client, f, id) ||
-        FAILED(IUIAutomationTextRange_Clone(f->caret, &word)) || !word ||
-        !extend(word, 1, &moved) || moved != -1 || !read_range(f, word, original, 1) ||
-        original[0] != L' ' || !extend(word, n - 1, &moved) || moved != 1 - n ||
-        !read_range(f, word, original, n)) goto done;
-    // Keep preceding lines out of the word decision. Non-BMP or combined
-    // characters with different UIA and UTF-16 widths cause a safe refusal.
-    int first = n;
-    while (first && original[first - 1] != L'\n' && original[first - 1] != L'\r') --first;
-    memcpy(changed, original, sizeof(changed));
-    int width = (int)rya_auto_utf16(changed + first, n - first,
-        LOWORD((UINT_PTR)f->layout) == RUSSIAN, spell_known);
-    if (width <= 0 || width > n - first || !live(client, f, id) ||
-        !selected(f, f->caret)) goto done;
-    // Build the replacement backwards from the caret. Forward movement from
-    // the start of a textarea can count a line break differently.
-    IUIAutomationTextRange_Release(word);
-    word = NULL;
-    if (FAILED(IUIAutomationTextRange_Clone(f->caret, &word)) || !word ||
-        !extend(word, width, &moved) || moved != -width ||
-        !read_range(f, word, current, width) || wmemcmp(current, original + n - width, width) ||
-        !idle_since(time) || !active(id) || FAILED(IUIAutomationTextRange_Select(word))) goto done;
-
-    // The renderer applies Select asynchronously. Confirm the exact selection
-    // and recheck the UIA child as many inputs can share one native HWND.
-    for (int i = 0; i < 10 && live(client, f, id) && !selected(f, word); ++i) Sleep(8);
-    if (!live(client, f, id) || !selected(f, word) || !read_range(f, word, current, width) ||
-        wmemcmp(current, original + n - width, width) || !idle_since(time)) {
-        cancel_selection(client, f, word);
-        goto done;
-    }
-    for (int i = n - width; i < n; ++i) {
-        Field host = {0};
-        DWORD_PTR result;
-        if (!live(client, f, id) || !foreground(&host) || !same_host(f, &host) ||
-            !active(id) || !SendMessageTimeoutW(f->field, WM_CHAR, changed[i], 1,
-                SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 50, &result)) {
-            if (i == n - width) cancel_selection(client, f, word);
-            else report_error(id, TRUE);
-            goto done;
+// Accept only a JSON string containing '?' plus literal UTF-16 hex quartets.
+static size_t decode(const char *frame, DWORD size, uint16_t *text) {
+    if (size < 7 || size > MAX_FRAME || (size - 3) % 4 ||
+        frame[0] != '"' || frame[1] != '?' || frame[size - 1] != '"') return 0;
+    size_t n = (size - 3) / 4;
+    for (size_t i = 0; i < n; ++i) {
+        unsigned unit = 0;
+        for (size_t j = 0; j < 4; ++j) {
+            char c = frame[2 + 4*i + j];
+            unit <<= 4;
+            if (c >= '0' && c <= '9') unit |= c - '0';
+            else if (c >= 'a' && c <= 'f') unit |= c - 'a' + 10;
+            else if (c >= 'A' && c <= 'F') unit |= c - 'A' + 10;
+            else return 0;
         }
+        if (!unit) return 0;
+        text[i] = (uint16_t)unit;
     }
-    for (int i = 0; i < 10 && active(id); ++i) {
-        Sleep(10);
-        Field after = {0};
-        BOOL ok = foreground(&after) && same_host(f, &after) && position(client, &after) &&
-            same_element(client, f, after.element) && after.offset == n &&
-            extend(after.caret, width, &moved) && moved == -width &&
-            read_range(&after, after.caret, current, width) && !wmemcmp(current, changed + n - width, width);
-        clear(&after);
-        if (ok && live(client, f, id) && active(id)) {
-            DWORD_PTR result;
-            SendMessageTimeoutW(f->field, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)target,
-                SMTO_BLOCK | SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT, 50, &result);
+    return text[n - 1] == ' ' ? n : 0;
+}
+
+static DWORD encode(char *frame, const uint16_t *text, size_t count) {
+    static const char digits[] = "0123456789abcdef";
+    DWORD size = 0;
+    frame[size++] = '"';
+    for (size_t i = 0; i < count; ++i)
+        for (int shift = 12; shift >= 0; shift -= 4)
+            frame[size++] = digits[(text[i] >> shift) & 15];
+    frame[size++] = '"';
+    return size;
+}
+
+static BOOL serve(HANDLE in, HANDLE out) {
+    Context session = {0}, authorized = {0}, pending = {0};
+    ULONGLONG start = 0;
+    char frame[MAX_FRAME];
+    uint16_t text[LIMIT];
+    DWORD size;
+    BOOL ok = TRUE;
+    while (transfer(in, &size, sizeof(size), FALSE)) {
+        if (!size || size > MAX_FRAME || !transfer(in, frame, size, FALSE)) {
+            ok = FALSE;
             break;
         }
+        if (size == 3 && !memcmp(frame, "\"!\"", 3)) {
+            // Only a successful edit gets an acknowledgement. Consume it once.
+            if (current(&pending, start))
+                SendMessageTimeoutW(pending.focus, WM_INPUTLANGCHANGEREQUEST, 0,
+                    (LPARAM)pending.target, SMTO_ABORTIFHUNG | SMTO_BLOCK | SMTO_ERRORONEXIT,
+                    45, NULL);
+            pending = (Context){0};
+            continue;
+        }
+        pending = (Context){0};
+        // A tab needs a live desktop grant. Every edit additionally requires
+        // a fresh foreground check before the extension can send any text.
+        if (size == 3 && (!memcmp(frame, "\"@\"", 3) || !memcmp(frame, "\".\"", 3))) {
+            authorized = (Context){0};
+            start = GetTickCount64();
+            if (frame[1] == '@') {
+                if (!permission(&session)) frame[1] = '-';
+            } else if (context(&authorized) && authorized.app == session.app &&
+                       authorized.epoch == session.epoch) {
+                frame[1] = '+';
+            } else {
+                authorized = (Context){0};
+                frame[1] = '-';
+            }
+            if (!transfer(out, &size, sizeof(size), TRUE) || !transfer(out, frame, size, TRUE))
+                return FALSE;
+            if (frame[1] == '-') break;
+            continue;
+        }
+        size_t n = decode(frame, size, text);
+        size_t width = 0;
+        if (n && current(&authorized, start)) {
+            width = rya_auto_utf16(text, n, LOWORD((UINT_PTR)authorized.layout) == RU, spell_known);
+            if (width && width <= n && current(&authorized, start)) pending = authorized;
+            else width = 0;
+        }
+        authorized = (Context){0};
+        size = encode(frame, text + (n - width), width);
+        SecureZeroMemory(text, sizeof(text));
+        ok = transfer(out, &size, sizeof(size), TRUE) && transfer(out, frame, size, TRUE);
+        SecureZeroMemory(frame, sizeof(frame));
+        if (!ok) break;
     }
-done:
-    if (word) IUIAutomationTextRange_Release(word);
-    SecureZeroMemory(original, sizeof(original));
-    SecureZeroMemory(current, sizeof(current));
-    SecureZeroMemory(changed, sizeof(changed));
+    SecureZeroMemory(frame, sizeof(frame));
+    return ok;
 }
 
-static DWORD WINAPI run(void *argument) {
-    LONG id = (LONG)(INT_PTR)argument;
-    IUIAutomation *client = NULL;
-    if (FAILED(CoInitializeEx(NULL, COINIT_MULTITHREADED))) { report_error(id, FALSE); return 1; }
-    HRESULT hr = CoCreateInstance(&CLSID_CUIAutomation, NULL, CLSCTX_INPROC_SERVER,
-                                  &IID_IUIAutomation, (void **)&client);
-    if (FAILED(hr) || !client) { report_error(id, FALSE); CoUninitialize(); return 2; }
-    spell_start();
-    Field previous = {0};
-    DWORD last = 0;
-    int checks = 0;
-    while (active(id)) {
-        Sleep(16);
-        if (!active(id)) break;
-        LASTINPUTINFO li = {sizeof(li), 0};
-        Field now = {0};
-        if (!foreground(&now) || !GetLastInputInfo(&li)) {
-            clear(&previous);
-            last = 0;
-            continue;
-        }
-        // Sample only around input, including a second pass for renderer lag.
-        if (last != li.dwTime) { last = li.dwTime; checks = 5; }
-        if (!checks || GetTickCount() - last < 28) continue;
-        --checks;
-        if (!position(client, &now)) {
-            clear(&now);
-            clear(&previous);
-            continue;
-        }
-        if (same_host(&previous, &now) && previous.offset + 1 == now.offset &&
-            same_element(client, &previous, now.element)) {
-            // Let key-up and accessibility events settle before selecting.
-            if (GetTickCount() - last < 42 || !idle_since(last)) {
-                clear(&now);
-                continue;
-            }
-            correct(client, &now, id, last);
-        }
-        clear(&previous);
-        // Keep only element identity and numeric offset between samples.
-        IUIAutomationTextRange_Release(now.caret);
-        IUIAutomationTextPattern_Release(now.text);
-        now.caret = NULL;
-        now.text = NULL;
-        previous = now;
-    }
-    clear(&previous);
-    spell_stop();
-    IUIAutomation_Release(client);
-    CoUninitialize();
+static int self_test(void) {
+    static const char query[] = "\"?0078002000670068006200640074006E0020\"";
+    static const char expected[] = "\"043f044004380432043504420020\"";
+    char frame[MAX_FRAME];
+    uint16_t text[LIMIT];
+    size_t n = decode(query, sizeof(query) - 1, text);
+    if (n != 9 || rya_auto_utf16(text, n, 0, NULL) != 7 ||
+        encode(frame, text + n - 7, 7) != sizeof(expected) - 1 ||
+        memcmp(frame, expected, sizeof(expected) - 1)) return 1;
+    if (decode("\"?00q00020\"", 11, text) || decode("\"?00000020\"", 11, text) ||
+        decode("\"?0041\"", 7, text) || decode(query, sizeof(query) - 2, text) ||
+        encode(frame, text, 0) != 2 || memcmp(frame, "\"\"", 2)) return 2;
+    frame[0] = '"';
+    frame[1] = '?';
+    for (size_t i = 0; i < LIMIT; ++i) memcpy(frame + 2 + i*4, "0020", 4);
+    frame[MAX_FRAME - 1] = '"';
+    if (decode(frame, MAX_FRAME, text) != LIMIT || decode(frame, MAX_FRAME + 1, text)) return 3;
     return 0;
 }
 
-BOOL web_start(HWND hwnd) {
-    InterlockedExchangePointer(&owner, hwnd);
-    LONG id = InterlockedIncrement(&generation);
-    HANDLE thread = CreateThread(NULL, 0, run, (void *)(INT_PTR)id, 0, NULL);
-    if (!thread) return FALSE;
-    CloseHandle(thread);
-    return TRUE;
-}
-
-void web_stop(void) {
-    InterlockedIncrement(&generation);
+int wmain(int argc, wchar_t **argv) {
+    if (argc == 2 && !wcscmp(argv[1], L"--self-test")) return self_test();
+    if (argc < 2 || wcscmp(argv[1], ORIGIN)) return 1;
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE), out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (GetFileType(in) != FILE_TYPE_PIPE || GetFileType(out) != FILE_TYPE_PIPE) return 1;
+    if (!rya_start()) return 1;
+    BOOL ok = serve(in, out);
+    rya_stop();
+    return ok ? 0 : 1;
 }

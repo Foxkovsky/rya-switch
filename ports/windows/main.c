@@ -13,14 +13,14 @@ _Static_assert(sizeof(wchar_t) == 2, "Windows UTF-16 wchar_t required");
 #define S(v) MulDiv((v), (int)g_dpi, 96)
 enum { ID_EN_RU = 1001, ID_RU_EN, ID_COPY, ID_MAC, ID_GB, ID_INPUT, ID_OUTPUT, ID_AUTO, ID_WEB };
 static HINSTANCE g_inst;
-#define WEB_LABEL L"Включить также поля Chromium и Electron (экспериментально)"
+#define WEB_LABEL L"Разрешить исправления в браузере через расширение RЯ Switch"
 static HWND g_web, g_auto, g_input, g_output, g_source, g_result, g_to_ru, g_to_en, g_copy, g_mac, g_gb, g_status;
 static BOOL g_test, g_failed, g_enabled;
 enum { AUTO_TIMER = 1 };
+static UINT_PTR g_web_epoch;
 
 static void stop_auto(HWND hwnd) {
     g_enabled = FALSE;
-    web_stop();
     CheckDlgButton(hwnd, ID_WEB, BST_UNCHECKED);
     EnableWindow(g_web, FALSE);
     KillTimer(hwnd, AUTO_TIMER);
@@ -32,7 +32,6 @@ static void toggle_auto(HWND hwnd) {
         stop_auto(hwnd);
     } else if (rya_start() && SetTimer(hwnd, AUTO_TIMER, 32, NULL)) {
         g_enabled = TRUE;
-        SetWindowTextW(g_web, WEB_LABEL);
         EnableWindow(g_web, TRUE);
     } else {
         stop_auto(hwnd);
@@ -196,19 +195,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         size->ptMinTrackSize.y = S(340);
         return 0;
     }
-    case WM_RYA_WEB_ERROR:
-        if (g_enabled && web_error_is_current(wp)) {
-            web_stop();
-            CheckDlgButton(hwnd, ID_WEB, BST_UNCHECKED);
-            if (lp) {
-                SetWindowTextW(g_web, L"Веб-поля на паузе. Проверьте последнее слово. Отмена в исходном поле — Ctrl+Z.");
-                SetWindowTextW(hwnd, L"RЯ Switch · Веб-поля на паузе");
-                FlashWindow(hwnd, FALSE);
-            } else {
-                MessageBoxW(hwnd, L"Windows UI Automation недоступна.", L"RЯ Switch", MB_ICONERROR);
-            }
-        }
-        return 0;
+    case WM_RYA_WEB_STATE:
+        // A nonzero generation authorizes just this continuous opt-in session.
+        return g_enabled && IsWindowEnabled(g_web) &&
+               IsDlgButtonChecked(hwnd, ID_AUTO) == BST_CHECKED &&
+               IsDlgButtonChecked(hwnd, ID_WEB) == BST_CHECKED ? (LRESULT)g_web_epoch : 0;
     case WM_TIMER:
         if (wp == AUTO_TIMER && g_enabled) rya_tick();
         return 0;
@@ -220,15 +211,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (event != BN_CLICKED) return 0;
         if (id == ID_AUTO && (HWND)lp == g_auto) toggle_auto(hwnd);
-        if (id == ID_WEB && (HWND)lp == g_web && g_enabled) {
-            SetWindowTextW(g_web, WEB_LABEL);
-            SetWindowTextW(hwnd, L"RЯ Switch · Авто включено");
-            if (IsDlgButtonChecked(hwnd, ID_WEB) != BST_CHECKED) web_stop();
-            else if (!web_start(hwnd)) {
-                CheckDlgButton(hwnd, ID_WEB, BST_UNCHECKED);
-                MessageBoxW(hwnd, L"Не удалось подключить веб-поля.", L"RЯ Switch", MB_ICONERROR);
-            }
-        }
+        if (id == ID_WEB && (HWND)lp == g_web && g_enabled) ++g_web_epoch;
         if (id == ID_GB || id == ID_MAC) invalidate();
         if (id == ID_COPY) copy_edit(hwnd, g_output);
         if (id == ID_EN_RU || id == ID_RU_EN) {
@@ -262,11 +245,23 @@ static BOOL example(LPCWSTR input, HWND button, LPCWSTR expected) {
 }
 
 static int self_test(void) {
-    if (g_enabled || IsDlgButtonChecked(GetParent(g_auto), ID_AUTO)) return 5;
+    HWND window = GetParent(g_auto);
+    if (g_enabled || IsDlgButtonChecked(window, ID_AUTO) ||
+        SendMessageW(window, WM_RYA_WEB_STATE, 0, 0)) return 5;
     SendMessageW(g_auto, BM_CLICK, 0, 0);
-    if (!g_enabled || !IsWindowEnabled(g_web)) return 6;
+    if (!g_enabled || !IsWindowEnabled(g_web) || SendMessageW(window, WM_RYA_WEB_STATE, 0, 0))
+        return 6;
+    SendMessageW(g_web, BM_CLICK, 0, 0);
+    LRESULT epoch = SendMessageW(window, WM_RYA_WEB_STATE, 0, 0);
+    if (!epoch) return 8;
+    SendMessageW(g_web, BM_CLICK, 0, 0);
+    if (SendMessageW(window, WM_RYA_WEB_STATE, 0, 0)) return 9;
+    SendMessageW(g_web, BM_CLICK, 0, 0);
+    LRESULT next = SendMessageW(window, WM_RYA_WEB_STATE, 0, 0);
+    if (!next || next == epoch) return 10;
     SendMessageW(g_auto, BM_CLICK, 0, 0);
-    if (g_enabled || IsWindowEnabled(g_web)) return 7;
+    if (g_enabled || IsWindowEnabled(g_web) || IsDlgButtonChecked(window, ID_WEB) ||
+        SendMessageW(window, WM_RYA_WEB_STATE, 0, 0)) return 7;
     if (!example(L"Ghbdtn? vbh!\r\n🙂", g_to_ru, L"Привет, мир!\r\n🙂") ||
         !example(L"кгые", g_to_en, L"rust")) return 2;
     SendMessageW(g_mac, BM_CLICK, 0, 0);
@@ -285,7 +280,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
     wc.hInstance = inst;
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
     wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
-    wc.lpszClassName = L"RyaSwitchWnd";
+    wc.lpszClassName = RYA_WINDOW_CLASS;
     wc.hIcon = LoadIconW(inst, MAKEINTRESOURCEW(101));
     wc.hIconSm = LoadImageW(inst, MAKEINTRESOURCEW(101), IMAGE_ICON, GetSystemMetrics(SM_CXSMICON),
                             GetSystemMetrics(SM_CYSMICON), LR_SHARED);

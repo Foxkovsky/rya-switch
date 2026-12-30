@@ -5,7 +5,8 @@
 <title>RЯ Switch — Windows</title>
 <style>
   body { max-width: 34em; margin: 2em auto; padding: 0 1em; font: 20px/1.4 "Segoe UI", sans-serif; }
-  input, textarea { box-sizing: border-box; display: block; width: 100%; margin: 0 0 .65em; padding: .25em; font: inherit; }
+  [contenteditable] { border: 1px solid gray; }
+  input, textarea, [contenteditable] { box-sizing: border-box; display: block; width: 100%; margin: 0 0 .65em; padding: .25em; font: inherit; }
   output { display: block; min-height: 1.4em; }
   :focus { outline: 2px solid teal; }
 </style>
@@ -17,6 +18,9 @@
 <output id="result"></output>
 <label>Только чтение <input readonly value="ghbdtn "></label>
 <label>При выделении слова фокус уйдёт вниз • ghbdtn <input id="source" autocomplete="off"></label>
+<label>Смена поля сразу после первой замены • ghbdtn <input id="late" autocomplete="off"></label>
+<div>Форматированный текст • наберите ghbdtn после слова «Пример»</div>
+<div contenteditable="true"><b>Пример&nbsp;</b></div>
 <label>Это поле должно остаться пустым <input id="other" autocomplete="off"></label>
 <script>
   const masked = document.querySelector('#masked');
@@ -27,6 +31,10 @@
   const source = document.querySelector('#source');
   source.addEventListener('select', () => {
     if (source.selectionStart !== source.selectionEnd) document.querySelector('#other').focus();
+  });
+  const late = document.querySelector('#late');
+  late.addEventListener('input', () => {
+    if (late.value.startsWith('п')) document.querySelector('#other').focus();
   });
 </script>
 </html>

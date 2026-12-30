@@ -2,6 +2,7 @@
 import argparse
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -61,9 +62,14 @@ def main():
             "-lole32", "-luuid", "-o", out / "test-words.exe")
         adapter = [HERE / "auto.c", HERE / "spell.c", *libs, "-luser32", "-lgdi32", "-lole32", "-luuid"]
         run(cc, *flags, "-municode", HERE / "test-fields.c", *adapter, "-o", out / "test-fields.exe")
-        run(cc, *flags, "-mwindows", "-municode", HERE / "main.c", HERE / "web.c",
-            "rya.o", *adapter, "-loleaut32",
+        run(cc, *flags, "-mwindows", "-municode", HERE / "main.c", "rya.o", *adapter,
             "-o", out / "rya-switch.exe")
+        run(cc, *flags, "-municode", HERE / "web.c", "rya.o", *adapter,
+            "-o", out / "rya-browser.exe")
+    shutil.copyfile(HERE / "install-browser.ps1", out / "install-browser.ps1")
+    (out / "browser").mkdir(exist_ok=True)
+    for name in ("manifest.json", "worker.js", "content.js"):
+        shutil.copyfile(HERE / "browser" / name, out / "browser" / name)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "RЯ Switch",
+  "description": "Исправлять раскладку после пробела только на включённой вкладке Windows.",
+  "version": "0.1.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnhzE5ODmUe/mvo+y5gGmBlSd8x8sPms/xV+8emXxCTnbxpMhKuL8eS5GG32NtUxIbQ2EMmTEypGmI0y3dvGFYZ8QzLg+I0aEg9ssXy7xmBp4eZGZsmaBDNPFnGQwb3KQsCV88uV8qTqh2FgL5qXEbZ3fLj5m6V1/XHsiKR1zX17Rn3h/w8UYcL0UpJtYyQ70M0+garZeaxnaGp/hn+eGdq5V2zqO5d6Z53c+4IuuM2TkIDPhwt2DcMvJPujKqlSsr/BVHZg6f8HMcL1in5lg53a946FmBEhq3GdC5b+bM1ydZfAd/ZkCdG+cvFH/fVjXkpI9xHb9hEBKIbhosCrNjwIDAQAB",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_title": "RЯ Switch · Включить или отключить на этой странице" }
+}
