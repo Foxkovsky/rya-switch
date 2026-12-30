@@ -26,10 +26,15 @@ def client(app, mode):
             page = Path("local.html")
             page.write_text(page.read_text().replace('spellcheck="false"', 'spellcheck="true"'))
         return cmd, target
-    if app == "chromium":
+    if app in ("chromium", "composer"):
         page = Path("local.html").resolve()
-        page.write_text("""<!doctype html><meta charset="utf-8"><title>layout-test:</title>
-<textarea autofocus oninput="document.title='layout-test:'+encodeURIComponent(this.value)"></textarea>""")
+        # A local contenteditable is a separate client case, never proof of
+        # compatibility with the actual signed-in Codex editor.
+        field = (r"""<div role="textbox" contenteditable="true" autofocus
+oninput="document.title='layout-test:'+encodeURIComponent(this.textContent.replaceAll('\u00a0',' '))"></div>"""
+                 if app == "composer" else
+                 """<textarea autofocus oninput="document.title='layout-test:'+encodeURIComponent(this.value)"></textarea>""")
+        page.write_text('<!doctype html><meta charset="utf-8"><title>layout-test:</title>' + field)
         return ["chromium", "--user-data-dir=" + str(Path(os.environ["XDG_RUNTIME_DIR"]) / "c"),
                 "--disable-background-networking", "--no-first-run", "--disable-sync",
                 "--no-default-browser-check", "--disable-gpu", "--disable-extensions",
@@ -58,33 +63,55 @@ Gtk.main()
     return [sys.executable, "-BI", "-c", code], target
 
 
+def session(stack, runtime, cinnamon):
+    """Use one daemon per private display, including the compositor itself."""
+    address = runtime / "ibus.qa"
+    os.environ["IBUS_ADDRESS_FILE"] = str(address)
+    os.environ.pop("IBUS_ADDRESS", None)
+    if cinnamon:
+        # Cinnamon replaces any existing daemon at login. Starting a second
+        # one after the shell races that replacement and can split clients.
+        # A long, escaped HOME can exceed Qt's Unix socket path limit.
+        # Keep the daemon's cache inside this private, short runtime.
+        cache = os.environ["XDG_CACHE_HOME"]
+        os.environ["XDG_CACHE_HOME"] = str(runtime)
+        try:
+            shell = stack.enter_context(desk["cinnamon_desktop"](runtime))
+        finally:
+            os.environ["XDG_CACHE_HOME"] = cache
+        env = dict(os.environ, GDK_BACKEND="wayland", XDG_SESSION_TYPE="wayland",
+                   WAYLAND_DISPLAY="wayland-0")
+        env.pop("DISPLAY", None)
+        wait(lambda: address.is_file() and shell.poll() is None, "IBus Cinnamon")
+    else:
+        shell = None
+        for kind in ("session", "system"):
+            stack.enter_context(desk["private_bus"](runtime, kind))
+        sock = runtime / "ibus-test"
+        env = dict(os.environ, GDK_BACKEND="x11", XDG_SESSION_TYPE="x11",
+                   IBUS_ADDRESS="unix:path=" + str(sock))
+        daemon = stack.enter_context(desk["process"]([
+            "ibus-daemon", "--single", "--emoji-extension=disable", "--cache=none",
+            "--address=" + env["IBUS_ADDRESS"]], env=env))
+        wait(lambda: sock.is_socket() and address.is_file() and daemon.poll() is None,
+             "изолированная шина IBus")
+    wait(lambda: sp.run(["ibus", "list-engine"], env=env, text=True, capture_output=True,
+                        timeout=3).stdout.find(DEFAULT) >= 0, "движок XKB")
+    return shell, env
+
+
 def check(args):
     runtime = desk["ensure_desktop"](args.workspace)
     mode = "wayland" if args.cinnamon else "x11"
     os.environ.update(PULSE_SERVER=f"unix:{runtime}/none", PIPEWIRE_REMOTE="missing",
                       NO_AT_BRIDGE="1", GIO_USE_VFS="local", GSETTINGS_BACKEND="memory")
     with ExitStack() as stack:
-        shell = None
-        if args.cinnamon:
-            shell = stack.enter_context(desk["cinnamon_desktop"](runtime))
-        else:
-            for kind in ("session", "system"):
-                stack.enter_context(desk["private_bus"](runtime, kind))
-        sock = runtime / "ibus-test"
-        env = dict(os.environ, GDK_BACKEND=mode, XDG_SESSION_TYPE=mode,
-                   IBUS_ADDRESS="unix:path=" + str(sock), MOZ_ENABLE_WAYLAND=str(int(args.cinnamon)),
-                   MOZ_CRASHREPORTER_DISABLE="1")
-        if shell:
-            env.pop("DISPLAY", None)
-            env["WAYLAND_DISPLAY"] = "wayland-0"
+        shell, env = session(stack, runtime, args.cinnamon)
+        env.update(MOZ_ENABLE_WAYLAND=str(int(args.cinnamon)), MOZ_CRASHREPORTER_DISABLE="1")
         if args.default_im:
             env.pop("GTK_IM_MODULE", None)
         else:
             env["GTK_IM_MODULE"] = "ibus"
-        ibus = stack.enter_context(desk["process"](["ibus-daemon", "--single", "--emoji-extension=disable",
-                                  "--address=" + env["IBUS_ADDRESS"], "--cache=none"], env=env))
-        wait(lambda: sock.is_socket() and ibus.poll() is None, "изолированная шина IBus")
-        time.sleep(.65)
 
         def engine():
             return sp.run(["ibus", "engine"], env=env, text=True, capture_output=True, timeout=3).stdout.strip()
@@ -102,12 +129,13 @@ def check(args):
         choose(DEFAULT)
         wait(lambda: engine() == DEFAULT, "исходный метод")
         sp.run(["setxkbmap", "-option", "", "-layout", "us,ru"], check=True)
-        if args.app == "chromium":
+        if args.app in ("chromium", "composer"):
             # Chrome requires a very short absolute path for SingletonSocket.
             env["TMPDIR"] = stack.enter_context(tempfile.TemporaryDirectory(
                 dir="/tmp/opencode", prefix="layout-ibus-"))
         cmd, target = client(args.app, mode)
-        if args.app in ("firefox", "chromium"):
+        browser = args.app in ("firefox", "chromium", "composer")
+        if browser:
             page = Path("local.html")
             page.write_text(page.read_text() + """
 <input type="password" autocomplete="off" oninput="document.title='layout-test:'+(this.value==='ghbdtn '?'untouched':'other')">
@@ -138,9 +166,16 @@ def check(args):
             elif args.app == "entry":
                 actual = Path("value" + str(field)).read_text()
             else:
-                marker = re.search(r"layout-test:([a-zA-Z0-9%]*)", k.title)
-                need(marker, "неизвестное поле")
-                actual = unquote(marker[1])
+                until = time.monotonic() + 2
+                while True:
+                    marker = re.search(r"layout-test:([a-zA-Z0-9%]*)", k.title)
+                    need(marker, "неизвестное поле")
+                    actual = unquote(marker[1])
+                    if (actual, layout) == (text, lang) or time.monotonic() >= until:
+                        break
+                    time.sleep(.08)
+                    need(k.focused(), "потерян фокус")
+                    layout = k.source()
             print(args.app, mode, "default" if args.default_im else "ibus", repr(actual), layout, flush=True)
             need((actual, layout) == (text, lang), "неточное исправление или раскладка")
 
@@ -166,7 +201,10 @@ def check(args):
         else:
             k.type(SAMPLE)
             verify("привет ", "ru")
-        if args.app in ("firefox", "chromium"):
+        if browser:
+            k.prepare(1)
+            k.type(apps["HELLO"] + [65])
+            verify("привет hello ", "us")
             k.prepare(0)
             k.type([23])
             k.type(SAMPLE)
@@ -219,7 +257,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--workspace", help=argparse.SUPPRESS)
-    parser.add_argument("--app", choices=["xed", "entry", "firefox", "chromium"], default="xed")
+    parser.add_argument("--app", choices=["xed", "entry", "firefox", "chromium", "composer"], default="xed")
     for option in ("cinnamon", "default-im", "headless", "crash", "other"):
         parser.add_argument("--" + option, action="store_true")
     args = parser.parse_args()

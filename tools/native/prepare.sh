@@ -42,6 +42,23 @@ if [[ ${2:-} == --app ]]; then
         fi
     done
 fi
+if [[ ${2:-} == --system-input ]]; then
+    cp -L /usr/bin/{ibus,ibus-daemon,dirname,basename,which,find,expr} usr/bin/
+    cp -L /usr/libexec/ibus-* usr/libexec/
+    rsync -rltH /usr/share/ibus/ usr/share/ibus/
+    for client in "${@:3}"; do
+        case "$client" in
+            xed) ;;
+            firefox|chromium)
+                cp -L "/usr/bin/$client" usr/bin/
+                rsync -rltH "/usr/lib/$client/" "usr/lib/$client/" ;;
+            code) rsync -rltH --exclude=node-compile-cache /usr/share/code/ usr/share/code/ ;;
+            qt5) rsync -rltH --relative /usr/./lib/python3/dist-packages/PyQt5 usr/ ;;
+            qt6) rsync -rltH --relative /usr/./lib/python3/dist-packages/{PySide6,shiboken6} usr/ ;;
+            *) exit 2 ;;
+        esac
+    done
+fi
 mksquashfs usr usr.sfs -all-root -comp lz4 -noappend -no-progress -processors 2 -no-xattrs -quiet
 
 mkdir -p rd/{dev,proc,sys,tmp,root,mod,bin,files/test/package}
@@ -55,6 +72,9 @@ if [[ ${2:-} == --app ]]; then
     mkdir -p rd/files/etc/libreoffice/registry
     cp /etc/libreoffice/{psprint.conf,soffice.sh,sofficerc} rd/files/etc/libreoffice/
     cp /etc/libreoffice/registry/main.xcd rd/files/etc/libreoffice/registry/
+fi
+if [[ ${2:-} == --system-input ]]; then
+    cp "$src/.."/check-{apps,editor,system-input,ibus-qt}.py "$src/system-input.py" rd/files/test/
 fi
 for directory in integrations icons; do
     if [[ -d "$package/$directory" ]]; then

@@ -1,7 +1,9 @@
-"""Run Xed on native Cinnamon Wayland in a disposable Mint 27 KVM guest.
+"""Run real clients on native Cinnamon Wayland in a disposable Mint 27 KVM guest.
 
 Use trusted local inputs: a bootable kernel matching uname -r and a directory
 unpacked from a Layout Switcher tar.gz. Neither file is executed by the host.
+For IBus, add --system-input xed --system-input chromium, etc. Each selected
+client gets its own boot. Qt uses the IBus plugin with PyQt5 or PySide6.
 """
 import argparse
 import json
@@ -77,7 +79,7 @@ def drive(vm, workspace, log):
         time.sleep(.008)
 
 
-def boot(image, kernel, workspace, language, browser, app):
+def boot(image, kernel, workspace, language, browser, app, system_input):
     DESK["ensure_desktop"](workspace)
     log = Path.cwd() / "serial.log"
     log.touch(exist_ok=False)
@@ -90,15 +92,19 @@ def boot(image, kernel, workspace, language, browser, app):
            "-append", "quiet console=ttyS0 console=tty0 panic=1 rdinit=/init systemd.unit=qa-monitor.service "
                       "systemd.show_status=false systemd.log_target=console systemd.log_level=err "
                       "systemd.gpt_auto=0 systemd.getty_auto=no" + (" layoutqa.language=1" if language else "")
-                      + (" layoutqa.browser=1" if browser else "") + (" layoutqa.app=" + app if app else "")]
+                      + (" layoutqa.browser=1" if browser else "") + (" layoutqa.app=" + app if app else "")
+                      + (" layoutqa.ibus=1" if system_input else "")]
     with DESK["process"](cmd, stdin=sp.PIPE, stdout=sp.PIPE, text=True) as vm:
         drive(vm, workspace, log)
     text = log.read_text(errors="replace")
     for line in text.splitlines():
-        if line.startswith("QA ") or (app and ("'" in line and any(k in line for k in ("ru", "us"))) and not line.startswith(("Gjs-", "(", "["))):
+        qt_detail = system_input and line.startswith(("Qt ", "Пароль без изменений "))
+        sample = app and "'" in line and any(k in line for k in ("ru", "us"))
+        if line.startswith("QA ") or qt_detail or (sample and not line.startswith(("Gjs-", "(", "["))):
             print(line)
     if app:
-        require(vm.returncode == 0 and f"QA PASS {app}\n" in text, "Guest failed\n" + text[-2000:])
+        label = "IBus " + app if system_input else app
+        require(vm.returncode == 0 and f"QA PASS {label}\n" in text, "Guest failed\n" + text[-2000:])
         return
     require(vm.returncode == 0 and text.count("QA SAVED ") == (5 if browser else 4 if language else 7)
             and (not browser or "QA FIREFOX s us" in text)
@@ -114,22 +120,31 @@ def main():
     parser.add_argument("--browser", action="store_true", help="Дополнительно проверить Xed → Firefox → Xed")
     parser.add_argument("--app", action="append", choices=["xed", "code", "velocitty", "writer", "firefox"],
                         help="Отдельный запуск ВМ для каждого указанного приложения")
+    parser.add_argument("--system-input", action="append",
+                        choices=["xed", "firefox", "chromium", "code", "qt5", "qt6"],
+                        help="Метод IBus в обычном клиенте Wayland. Повторите ключ для нескольких клиентов")
     parser.add_argument("--workspace", help=argparse.SUPPRESS)
     args = parser.parse_args()
     require(not args.app or not (args.browser or args.language), "Use --app separately")
+    require(not args.system_input or not (args.browser or args.language or args.app),
+            "Use --system-input separately")
+    clients = args.system_input or args.app or [None]
     args.language = args.language or args.browser
     package = args.package.resolve(strict=True)
     kernel = args.kernel.resolve(strict=True)
     if args.workspace:
-        return boot(package, kernel, args.workspace, args.language, args.browser, args.app[0] if args.app else None)
+        return boot(package, kernel, args.workspace, args.language, args.browser, clients[0], bool(args.system_input))
     require(kernel.is_file() and (package / "build.json").is_file(), "Invalid kernel or package")
     with tempfile.TemporaryDirectory(prefix="layout-guest-") as root:
         base = Path(root).resolve()
         image = base / "image"
         image.mkdir()
-        options = ["--browser"] if args.browser else ["--app"] if args.app else []
-        sp.run(["bash", TOOLS / "native/prepare.sh", package, *options], cwd=image, check=True, timeout=180)
-        for idx, app in enumerate(args.app or [None]):
+        options = ["--browser"] if args.browser else []
+        if args.app or args.system_input:
+            options = ["--app"] if args.app else ["--system-input"]
+        sp.run(["bash", TOOLS / "native/prepare.sh", package, *options, *(args.system_input or [])],
+               cwd=image, check=True, timeout=180)
+        for idx, app in enumerate(clients):
             work = base / str(idx)
             work.mkdir()
             extra = ["--kernel", str(kernel), *options] + ([app] if app else [])

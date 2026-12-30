@@ -304,8 +304,10 @@ def main():
     if (os.getuid() != 1000 or Path.home() != TARGET.parent or os.environ.get("DISPLAY")
             or os.environ.get("GDK_BACKEND") != "wayland" or "rdinit=/init" not in Path("/proc/cmdline").read_text()):
         raise RuntimeError("Expected disposable guest")
-    match = re.search(r"\blayoutqa.app=([a-z]+)", Path("/proc/cmdline").read_text())
+    match = re.search(r"\blayoutqa.app=([a-z0-9]+)\b", Path("/proc/cmdline").read_text())
     if match:
+        if "layoutqa.ibus=1" in Path("/proc/cmdline").read_text().split():
+            return runpy.run_path("/test/system-input.py")["exercise"](match[1], Seat, cli)
         return application(match[1])
     TARGET.touch(exist_ok=False)
     language = "layoutqa.language=1" in Path("/proc/cmdline").read_text().split()

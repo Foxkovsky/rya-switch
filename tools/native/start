@@ -10,12 +10,22 @@ for name in enabled-applets enabled-extensions enabled-desklets; do
     gsettings set org.cinnamon "$name" "[]"
 done
 gsettings set org.cinnamon.desktop.input-sources sources "[('xkb', 'us'), ('xkb', 'ru')]"
+if grep -qw 'layoutqa.ibus=1' /proc/cmdline; then
+    # Cinnamon starts and replaces the session daemon on Wayland login.
+    # Both the compositor and the test clients discover it from this file.
+    export IBUS_ADDRESS_FILE="$XDG_RUNTIME_DIR/ibus-address"
+fi
 udevadm settle --timeout=6
 sleep 1
-cinnamon --wayland --display-server --no-x11 --sm-disable &
+# Keep compositor/IBus diagnostics out of the guest's serial protocol.
+# A warning interleaved with a QASTEP would lose a keyboard edge.
+cinnamon --wayland --display-server --no-x11 --sm-disable >/tmp/cinnamon.log 2>&1 &
 pid=$!
 for i in {1..40}; do
-    kill -0 "$pid"
+    if ! kill -0 "$pid"; then
+        tail -n 10 /tmp/cinnamon.log
+        exit 1
+    fi
     if test -S "$XDG_RUNTIME_DIR/wayland-0" && busctl --timeout=2 --address="$DBUS_SESSION_BUS_ADDRESS" \
             call org.Cinnamon /org/Cinnamon org.Cinnamon GetInputSources; then
         echo 'CINNAMON UP'

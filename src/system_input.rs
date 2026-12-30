@@ -76,7 +76,7 @@ impl SystemInput {
         if let Some((mut child, channel)) = self.process.take() {
             // HUP also releases the engine if the parent is killed.
             let _ = channel.shutdown(std::net::Shutdown::Both);
-            let until = Instant::now() + Duration::from_millis(900);
+            let until = Instant::now() + Duration::from_millis(1450);
             while Instant::now() < until {
                 if let Ok(Some(_)) = child.try_wait() {
                     return;
@@ -170,6 +170,18 @@ struct Request {
     session: String,
 }
 
+// A direct toolkit client and its Wayland app ID can name the same program.
+fn application_id(name: &str) -> &str {
+    match name {
+        "com.microsoft.vscode" => "code",
+        "chatgpt" | "com.openai.chatgpt" | "com.openai.codex" => "codex",
+        "chromium-browser" | "org.chromium.chromium" => "chromium",
+        "google-chrome" | "com.google.chrome" => "chrome",
+        "firefox-bin" | "org.mozilla.firefox" => "firefox",
+        _ => name,
+    }
+}
+
 fn allowed(cfg: &Config, app: &str, auto: bool) -> bool {
     if !cfg.enabled("system-input")
         || app.is_empty()
@@ -184,12 +196,13 @@ fn allowed(cfg: &Config, app: &str, auto: bool) -> bool {
     }
     // IBus supplies a client name, not a trusted title, directory or app ID.
     // Unknown matches fail closed, including anonymous toolkit clients.
+    let app = app.to_ascii_lowercase();
     !cfg.lists.get("exceptions").is_some_and(|map| {
         map.iter().any(|(key, mode)| {
             (auto || mode == "all")
                 && (key.contains(':')
                     || key.starts_with('/')
-                    || app.eq_ignore_ascii_case(key)
+                    || application_id(&app) == application_id(&key.to_ascii_lowercase())
                     || app == "unknown")
         })
     })
@@ -272,6 +285,19 @@ mod tests {
         assert!(allowed(&cfg, "xed", false));
         assert!(allowed(&cfg, "other", true));
         assert!(!allowed(&cfg, "unknown", true));
+        for (alias, name) in [
+            ("com.microsoft.VSCode", "code"),
+            ("ChatGPT", "Codex"),
+            ("org.mozilla.firefox", "firefox-bin"),
+            ("Chromium-browser", "chromium"),
+            ("Google-Chrome", "chrome"),
+        ] {
+            set(&mut cfg, alias, "all");
+            assert!(!allowed(&cfg, name, true));
+            set(&mut cfg, name, "all");
+            assert!(!allowed(&cfg, alias, false));
+            assert!(allowed(&cfg, "unrelated", true));
+        }
         for key in ["title:hidden", "dir:/opt", "id:org.example", "/usr/bin/xed"] {
             set(&mut cfg, key, "all");
             assert!(!allowed(&cfg, "xed", false));

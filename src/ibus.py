@@ -21,7 +21,45 @@ CTRL_ALT = I.ModifierType.CONTROL_MASK | I.ModifierType.MOD1_MASK
 MODIFIERS = CTRL_ALT | I.ModifierType.SHIFT_MASK | I.ModifierType.MOD5_MASK | I.ModifierType.SUPER_MASK | I.ModifierType.MOD4_MASK
 EXCLUDED = {"layout-switcher", "gnome-terminal-server", "x-terminal-emulator", "tilix",
             "konsole", "xterm", "kitty", "alacritty", "velocitty", "xfce4-terminal",
-            "keepassxc", "bitwarden", "gcr-prompter", "pinentry", "sudo", "fake"}
+            "keepassxc", "bitwarden", "gcr-prompter", "pinentry", "sudo", "fake",
+            "gnome-terminal", "org.gnome.terminal", "org.gnome.console", "kgx",
+            "guake", "terminator", "wezterm", "foot", "org.kde.konsole", "x-terminal",
+            "org.keepassxc.keepassxc", "1password", "seahorse"}
+
+
+def cinnamon_metadata(query):
+    # Only fixed queries below, never user input or window contents.
+    try:
+        dbus = Gio.bus_get_sync(Gio.BusType.SESSION)
+        ok, data = dbus.call_sync(
+            "org.Cinnamon", "/org/Cinnamon", "org.Cinnamon", "Eval",
+            GLib.Variant("(s)", (query,)), GLib.VariantType.new("(bs)"),
+            Gio.DBusCallFlags.NO_AUTO_START, 100, None).unpack()
+        if ok:
+            return json.loads(data)
+    except (GLib.Error, TypeError, ValueError):
+        pass
+    return None
+
+
+def cinnamon_window():
+    # Cinnamon multiplexes all text-input-v3 clients on one IBus path.
+    # Clutter HIDDEN_TEXT and SENSITIVE_DATA can be lost en route to IBus.
+    data = cinnamon_metadata(
+        "(() => { const w = global.display.focus_window; "
+        "const im = imports.ui.main.inputMethod; "
+        "return w && im && [w.get_wm_class(), w.get_stable_sequence(), "
+        "im.content_purpose === 0 && Number.isInteger(im.content_hints) "
+        "&& !(im.content_hints & (64 | 128))]; })()")
+    if isinstance(data, list) and len(data) == 3:
+        app, ident, safe = data
+        if isinstance(app, str) and app and isinstance(ident, int):
+            return (app.lower(), ident), safe is True
+    return None
+
+
+def cinnamon_suspended():
+    return cinnamon_metadata("imports.ui.keyboardManager.getInputSourceManager()._disableIBus")
 
 
 def current():
@@ -44,6 +82,10 @@ class Engine(I.Engine):
     path = ""
     app = ""
     caps = 0
+    proxy = False
+    window = None
+    boundary = True
+    selected_all = False
     safe = True
     typed = 0
     protected = False
@@ -55,6 +97,22 @@ class Engine(I.Engine):
     pending = ""
     session = ""
     timer = 0
+
+    def composing(self):
+        return self.proxy or not self.caps & I.Capabilite.SURROUNDING_TEXT
+
+    def focused(self):
+        if not self.path or BUS.current_input_context() != self.path:
+            return False
+        if not self.proxy:
+            return True
+        active = cinnamon_window()
+        if active is None:
+            # A busy shell can time out. Recheck the same window and input
+            # context before making a decision about a pending word.
+            active = cinnamon_window()
+        return (active is not None and active[1] and active[0] == self.window
+                and BUS.current_input_context() == self.path)
 
     def forget(self):
         if self.timer:
@@ -74,53 +132,72 @@ class Engine(I.Engine):
         path = self.path
 
         def notify():
-            if path and self.path == path and BUS.current_input_context() == path:
+            if path and self.path == path and self.focused():
                 BUS.get_connection().flush_sync(None)
                 print("applied", flush=True)
             return False
 
-        GLib.idle_add(notify)
+        GLib.idle_add(notify, priority=GLib.PRIORITY_HIGH)
 
     def expire(self):
         self.timer = 0
-        if self.pending and self.path and BUS.current_input_context() == self.path:
+        if self.pending and self.focused():
+            self.boundary = False
             self.finish_word(self.pending)
         else:
             self.forget()
         return False
 
     def compose(self, key, mods):
-        # Chromium exposes preedit but no text replacement. Use the standard
-        # input-method composition, with focus-out commit handled by IBus.
+        # Standard IM composition, with focus-out commit handled by IBus.
         # The client sees the pending word, and owns selection replacement.
         char = I.keyval_to_unicode(key)
         letter = not mods & ~I.ModifierType.SHIFT_MASK and re.fullmatch("[a-zA-Zа-яА-ЯёЁ]", char)
+        delimiter = not mods and key in (I.KEY_space, I.KEY_Tab, I.KEY_Return, I.KEY_KP_Enter)
+        prior_selection = self.selected_all
+        self.selected_all = mods == I.ModifierType.CONTROL_MASK and key in (I.KEY_a, I.KEY_Cyrillic_ef)
+        if not self.pending and not (self.boundary and letter):
+            # Saving does not move the cursor. An ordinary Backspace can
+            # expose a path prefix, whereas clearing a selection made by
+            # Ctrl+A starts a fresh document.
+            if mods == I.ModifierType.CONTROL_MASK and key in (I.KEY_s, I.KEY_Cyrillic_yeru):
+                return False
+            # A timeout, filename, URL or the tail of a long word must not
+            # turn the following letters into an independent candidate.
+            self.boundary = delimiter or (prior_selection and not mods and
+                                           key in (I.KEY_BackSpace, I.KEY_Delete))
+            return False
+        if not self.focused():
+            self.forget()
+            return False
         if letter and len(self.pending) < 64:
             if not self.pending:
                 start = request(self.app, "begin", "", "")
-                if not start:
+                if not start or not self.focused():
+                    self.boundary = False
                     return False
                 self.session = start[1]
             self.pending += char
-        elif not self.pending:
-            return False
         elif not mods and key == I.KEY_BackSpace:
             self.pending = self.pending[:-1]
             if not self.pending:
                 self.finish_word("")
                 return True
-        elif key == I.KEY_space and not mods:
+        elif (key == I.KEY_space and not mods) or (
+                mods == CTRL_ALT and key in (I.KEY_j, I.KEY_Cyrillic_o)):
             word = self.pending
-            if BUS.current_input_context() == self.path:
-                result = request(self.app, "space", word, self.session)
-                if BUS.current_input_context() == self.path:
-                    self.finish_word((result[0] if result else word) + " ")
-                    if result:
-                        self.applied()
-                    return True
+            manual = mods == CTRL_ALT
+            result = request(self.app, "manual" if manual else "space", word, self.session)
+            if self.focused():
+                self.boundary = not manual
+                self.finish_word((result[0] if result else word) + ("" if manual else " "))
+                if result:
+                    self.applied()
+                return not manual or result is not None
             self.forget()
             return False
         else:
+            self.boundary = delimiter
             self.finish_word(self.pending)
             return False
         if self.timer:
@@ -129,7 +206,6 @@ class Engine(I.Engine):
         self.update_preedit_text_with_mode(I.Text.new_from_string(self.pending), len(self.pending),
                                            True, I.PreeditFocusMode.COMMIT)
         return True
-
 
     def clear(self):
         self.forget()
@@ -141,7 +217,11 @@ class Engine(I.Engine):
         # Keep only the length until the next boundary in that same context.
         if self.app not in ("firefox", "firefox-bin"):
             self.clear()
-        self.get_surrounding_text()
+        self.request_context()
+
+    def request_context(self):
+        if self.path and self.app and self.safe and not self.composing():
+            self.get_surrounding_text()
 
     def do_enable(self):
         self.clear()
@@ -149,13 +229,23 @@ class Engine(I.Engine):
 
     def do_disable(self):
         self.path = self.app = ""
+        self.window = None
         self.clear()
 
     def do_focus_in_id(self, path, client):
         self.clear()
+        self.boundary = True
+        self.selected_all = False
         self.path = path
+        # The compositor proxies multiple Wayland clients under a single
+        # IBus context. It cannot identify the original program for us.
+        self.proxy = client == "cinnamon"
+        active = cinnamon_window() if self.proxy else None
+        self.window = active[0] if active else None
         self.app = client.split(":", 1)[-1] if ":" in client else "unknown"
-        if client == "fake" or self.app.lower() in EXCLUDED:
+        if self.proxy:
+            self.app = self.window[0] if self.window else ""
+        if client == "fake" or self.app.lower() in EXCLUDED or self.app.lower().startswith("pinentry-"):
             self.app = ""
         self.do_reset()
 
@@ -164,15 +254,22 @@ class Engine(I.Engine):
             self.do_disable()
 
     def do_set_capabilities(self, caps):
+        if self.caps == caps:
+            return
         self.caps = caps
         self.clear()
+        self.request_context()
 
     def do_set_content_type(self, purpose, hints):
         self.protected = purpose in (I.InputPurpose.PASSWORD, I.InputPurpose.PIN)
-        self.safe = purpose == I.InputPurpose.FREE_FORM and not hints & PRIVATE
+        safe = purpose == I.InputPurpose.FREE_FORM and not hints & PRIVATE
+        if safe == self.safe:
+            return
+        self.safe = safe
         if not self.safe:
             Engine.last_edit = Engine.reconnected = None
         self.clear()
+        self.request_context()
 
     def do_process_key_event(self, key, code, state):
         if state & I.ModifierType.RELEASE_MASK:
@@ -186,13 +283,15 @@ class Engine(I.Engine):
             return False
         saved = Engine.reconnected
         Engine.last_edit = Engine.reconnected = None
-        if not self.caps & I.Capabilite.SURROUNDING_TEXT:
-            if self.caps & I.Capabilite.PREEDIT_TEXT and self.app.lower() in (
-                    "chromium", "chrome", "google-chrome", "codex", "electron", "brave-browser"):
+        # A Wayland text-input proxy may advertise surrounding text even
+        # when the actual editor provides a stale or synthetic document.
+        # In that case compose only the current word, never delete text.
+        if self.composing():
+            if self.caps & I.Capabilite.PREEDIT_TEXT and self.caps & I.Capabilite.FOCUS:
                 try:
                     return self.compose(key, mods)
                 except Exception:
-                    if self.pending:
+                    if self.pending and self.focused():
                         self.finish_word(self.pending)
                     LOOP.quit()
             return False
@@ -331,7 +430,8 @@ def main():
     def resume():
         nonlocal suspended, pending, layout
         pending = 0
-        if suspended and current() == "xkb:us::eng" and cinnamon_layout():
+        if (suspended and current() == "xkb:us::eng" and cinnamon_layout()
+                and cinnamon_suspended() is False):
             suspended = False
             layout = cinnamon_layout()
             BUS.set_global_engine_async(NAME, 1800, None, selected, None)
@@ -347,9 +447,7 @@ def main():
             return
         if pending:
             GLib.source_remove(pending)
-            pending = 0
-        else:
-            pending = GLib.timeout_add(60, resume)
+        pending = GLib.timeout_add(60, resume)
 
     if layout:
         session_bus = Gio.bus_get_sync(Gio.BusType.SESSION)
@@ -365,9 +463,13 @@ def main():
         # An explicit switch to another IM always takes precedence.
         active = cinnamon_layout()
         engine = getattr(factory, "engine", None)
-        if name == "xkb:us::eng" and layout and active and engine and engine.protected:
+        if (name == "xkb:us::eng" and layout and active
+                and (cinnamon_suspended() is True or (engine and engine.protected))):
             suspended = True
             print("suspended", flush=True)
+            # The shell's reload and the IBus notification travel on
+            # different buses. Either can reach this process first.
+            reloaded()
             return
         if (name == "xkb:us::eng" and layout and active and active != layout
                 and current() == name):
@@ -391,7 +493,7 @@ def main():
             restore = current()
             if restore == NAME:
                 engine = getattr(factory, "engine", None)
-                if engine and engine.pending and BUS.current_input_context() == engine.path:
+                if engine and engine.pending and engine.focused():
                     engine.finish_word(engine.pending)
                 restore = previous
                 BUS.set_global_engine(previous)
@@ -408,11 +510,17 @@ RESTORE = """
 import gi, sys, time
 gi.require_version("IBus", "1.0")
 from gi.repository import IBus
-time.sleep(0.10)
 IBus.init()
 bus = IBus.Bus.new()
-if bus.is_connected() and not bus.get_global_engine():
-    bus.set_global_engine(sys.argv[1])
+for delay in (0.06, 0.12, 0.20):
+    time.sleep(delay)
+    if not bus.is_connected():
+        break
+    current = bus.get_global_engine()
+    if not current:
+        bus.set_global_engine(sys.argv[1])
+    elif current.get_name() != sys.argv[1]:
+        break
 sys.exit(5)
 """
 
