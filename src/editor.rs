@@ -3,6 +3,7 @@ use crate::gtk::*;
 mod context;
 mod entry;
 mod layout;
+mod typing;
 use context::*;
 use std::cell::RefCell;
 use std::os::unix::fs::MetadataExt;
@@ -185,18 +186,31 @@ unsafe extern "C" {
     fn gdk_event_get_keyval(event: P, key: *mut u32) -> i32;
     fn gdk_event_get_state(event: P, mask: *mut u32) -> i32;
     fn gdk_event_get_event_type(event: P) -> i32;
+    fn gdk_event_get_button(event: P, button: *mut u32) -> i32;
     fn gdk_keyval_to_lower(key: u32) -> u32;
     fn gdk_keyval_to_unicode(key: u32) -> u32;
 }
 
 #[derive(Default)]
 struct Editor {
+    skip_word: bool,
+    pending: Option<typing::Pending>,
     copying: Option<diary_copy::Origin>,
     copied: Option<diary_copy::Origin>,
     undo: Option<Undo>,
     double: bool,
     epoch: String,
     lesson: Option<(String, u32)>,
+}
+impl Editor {
+    fn reset_word(&mut self, skip: bool) {
+        self.skip_word = skip;
+        self.pending = None;
+        self.undo = None;
+        self.lesson = None;
+        self.copying = None;
+        self.copied = None;
+    }
 }
 struct Undo {
     buffer: P,
@@ -207,6 +221,9 @@ struct Undo {
     tail: i32,
     learn: bool,
     lang: Option<&'static str>,
+    // A template can leave the caret inside its text while replacing a selection.
+    template: Option<(i32, Option<bool>)>,
+    early: bool,
 }
 unsafe extern "C" fn drop_state(raw: P) {
     drop(Box::from_raw(raw.cast::<Editor>()))
@@ -247,7 +264,7 @@ unsafe extern "C" fn attach(_hint: P, _n: u32, values: P, _data: P) -> i32 {
         }
         for (signal, handler) in [
             (c"key-press-event", key as *const ()),
-            (c"key-release-event", layout::release as *const ()),
+            (c"key-release-event", typing::release as *const ()),
             (c"notify::buffer", clear as *const ()),
             (c"notify::input-purpose", clear as *const ()),
             (c"notify::input-hints", clear as *const ()),
@@ -368,6 +385,9 @@ unsafe fn find(view: P, cfg: &Config, prefix: Option<char>, manual: bool) -> boo
             query = s;
         }
     }
+    if !manual && query.trim().is_empty() {
+        return false;
+    }
     let accepted = !query.chars().any(char::is_control)
         && ipc::send(&format!("find {query}")).is_ok_and(|s| s == "ok");
     manual || accepted
@@ -375,7 +395,12 @@ unsafe fn find(view: P, cfg: &Config, prefix: Option<char>, manual: bool) -> boo
 unsafe extern "C" fn mouse(view: P, event: P, data: P) -> i32 {
     layout::cancel_tap();
     let state = data.cast::<Editor>();
-    if entry::is_entry(view) || !allowed(view) || gtk_text_view_get_editable(view) != 0 {
+    let mut button = 0;
+    if !allowed(view) || gdk_event_get_button(event, &mut button) == 0 || button != 1 {
+        return 0;
+    }
+    if entry::is_entry(view) || gtk_text_view_get_editable(view) != 0 {
+        (*state).reset_word(true);
         return 0;
     }
     match gdk_event_get_event_type(event) {
@@ -413,6 +438,9 @@ fn threshold(cfg: &Config) -> u32 {
     cfg.get("learning-count").parse().unwrap_or(2)
 }
 unsafe fn shortcut(cfg: &Config, symbol: u32, mods: u32, event: P) -> &str {
+    if !cfg.hotkeys_enabled() {
+        return "";
+    }
     cfg.lists
         .get("hotkeys")
         .and_then(|keys| {
@@ -444,6 +472,7 @@ unsafe fn shortcut(cfg: &Config, symbol: u32, mods: u32, event: P) -> &str {
 }
 unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
     let ed = data.cast::<Editor>();
+    (*ed).pending = None;
     if !allowed(view) {
         layout::cancel_tap();
         return 0;
@@ -463,10 +492,26 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
     if layout::press(view, event, &cfg, symbol, state) {
         return 1;
     }
+    let mods = state & (1 | 4 | 8 | 1 << 26 | 1 << 27 | 1 << 28);
+    let action = shortcut(&cfg, symbol, mods, event);
+    if !action.is_empty() {
+        (*ed).skip_word = false;
+    }
+    if matches!(
+        action,
+        "settings" | "show" | "diary-view" | "toggle-auto" | "toggle-sound"
+    ) {
+        return (online().is_some() && ipc::send(action).is_ok()).into();
+    }
+    if action == "pause" {
+        return ipc::send("toggle-pause").is_ok().into();
+    }
+    if action.is_empty() && typing::navigate(view, ed, &cfg, symbol, mods) {
+        return 0;
+    }
     if entry::is_entry(view) {
         return entry::key(view, event, data);
     }
-    let mods = state & (1 | 4 | 8 | 1 << 26 | 1 << 27 | 1 << 28);
     let writable = gtk_text_view_get_editable(view) != 0;
     let boundary = matches!(symbol, 32 | 0xff0d | 0xff8d | 0xff09) && mods == 0;
 
@@ -476,11 +521,8 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
             ipc::event("key");
         }
     }
-    let action = shortcut(&cfg, symbol, mods, event);
-    match action {
-        "pause" => return ipc::send("toggle-pause").is_ok().into(),
-        "search" => return find(view, &cfg, None, true).into(),
-        _ => {}
+    if action == "search" {
+        return find(view, &cfg, None, true).into();
     }
     if !writable {
         if cfg.enabled("search-typing")
@@ -492,8 +534,14 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
         }
         return 0;
     }
-    let manual = matches!(action, "convert" | "case" | "translit" | "words" | "expand");
+    let manual = matches!(
+        action,
+        "convert" | "convert-word" | "convert-selection" | "case" | "translit" | "words" | "expand"
+    );
     if action.is_empty() && (!boundary || exclusion.is_some()) {
+        if exclusion.is_none() && mods == 0 && !(*ed).skip_word {
+            (*ed).pending = typing::arm(view, symbol, &cfg);
+        }
         return 0;
     }
     let Some(epoch) = online() else {
@@ -515,9 +563,16 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
     match action {
         "minimize" | "maximize" => return window_command(view, action),
         "switch" => {
-            return language()
-                .is_some_and(|lang| switch(if lang == "RU" { "EN" } else { "RU" }))
-                .into();
+            let switched =
+                language().is_some_and(|lang| switch(if lang == "RU" { "EN" } else { "RU" }));
+            if switched {
+                (*ed).reset_word(true);
+            }
+            return switched.into();
+        }
+        "expansion-add" | "expansion-pick" => {
+            templates(view, ed, action, &epoch, &cfg);
+            return 1;
         }
         "diary-add" | "diary-clipboard" if exclusion.is_some() => return 0,
         "diary-add" | "diary-clipboard" | "copy-convert" | "copy-translit" | "paste-plain"
@@ -551,17 +606,36 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
     let (mut a, mut z) = (Iter::default(), Iter::default());
     let selected = gtk_text_buffer_get_selection_bounds(buf, &mut a, &mut z) != 0;
     let selection = selected.then(|| cursor(buf) == gtk_text_iter_get_offset(&a));
+    if (action == "convert-selection" && !selected) || (action == "convert-word" && selected) {
+        tip(
+            view,
+            if selected {
+                "Снимите выделение для исправления слова"
+            } else {
+                "Выделите фрагмент для исправления"
+            },
+        );
+        return 1;
+    }
     if action == "undo" {
         let Some(last) = (*ed).undo.take() else {
             return 0;
         };
+        let expected = last.template.map_or(last.offset + last.tail, |t| t.0);
         if buf != last.buffer
             || selection != last.selection
-            || gtk_text_iter_get_offset(&z) != last.offset + last.tail
+            || gtk_text_iter_get_offset(&z) != expected
         {
             return 0;
         }
-        for _ in 0..last.tail {
+        if last.template.is_some() {
+            gtk_text_buffer_get_iter_at_offset(buf, &mut z, last.offset);
+        }
+        for _ in 0..if last.template.is_none() {
+            last.tail
+        } else {
+            0
+        } {
             if gtk_text_iter_backward_char(&mut z) == 0
                 || !matches!(gtk_text_iter_get_char(&z), 32 | 10 | 9)
             {
@@ -582,7 +656,13 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
         let target = Target::new(view, ed, &epoch, &cfg);
         let start = gtk_text_iter_get_offset(&a);
         if target
-            .replace(start, &last.new, &last.old, selection, last.tail)
+            .replace(
+                start,
+                &last.new,
+                &last.old,
+                last.template.map_or(selection, |t| t.1),
+                last.tail,
+            )
             .is_err()
         {
             return 1;
@@ -624,6 +704,16 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
         return 1;
     }
     if selected && !manual {
+        return 0;
+    }
+    if !manual
+        && let Some(last) = (*ed).undo.as_mut()
+        && last.early
+        && last.buffer == buf
+        && cursor(buf) == last.offset
+    {
+        last.early = false;
+        last.tail = 1;
         return 0;
     }
     if !selected && action == "words" {
@@ -710,7 +800,12 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
             }
         },
         _ if comma => (",".into(), lang.into()),
-        _ => actions::preview(&cfg, &input, lang, action == "convert"),
+        _ => actions::preview(
+            &cfg,
+            &input,
+            lang,
+            matches!(action, "convert" | "convert-word" | "convert-selection"),
+        ),
     };
     let expansion =
         (action.is_empty() || action == "expand") && actions::expansion(&cfg, &input, lang);
@@ -726,7 +821,17 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
         return 0;
     }
     let offset = start + out.chars().count() as i32;
-    if let Err(reason) = target.replace(start, &input, &out, selection, tail) {
+    let caret = expansion
+        .then(|| actions::expansion_cursor(&cfg, &input, lang))
+        .flatten();
+    let post = if caret.is_some() { None } else { selection };
+    if let Err(reason) = target.replace(
+        start,
+        &input,
+        &out,
+        post,
+        caret.map_or(tail, |p| start + p - offset),
+    ) {
         return (manual || matches!(reason, Interrupted::Redirected)).into();
     }
     let changed = lang != next
@@ -748,8 +853,10 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
             buffer: buf,
             offset,
             lang: if changed { before } else { None },
-            selection,
-            tail: if manual { tail } else { 1 },
+            selection: post,
+            template: caret.map(|p| (start + p, selection)),
+            early: false,
+            tail: if manual || caret.is_some() { tail } else { 1 },
             learn: kind == "auto"
                 && cfg.enabled("learning")
                 && input.chars().all(char::is_alphabetic)
@@ -760,5 +867,8 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
         });
     }
     ipc::event(kind);
-    manual.into()
+    if expansion && cfg.enabled("expansion-hints") && allowed(view) {
+        tip(view, "Шаблон вставлен");
+    }
+    (manual || caret.is_some()).into()
 }

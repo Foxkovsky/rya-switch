@@ -99,6 +99,31 @@ pub fn warm_up() {
     recognition::warm_up();
 }
 
+pub const CURSOR: &str = "{cursor}";
+
+/// Offsets in GtkTextBuffer are Unicode scalar positions, not UTF-8 bytes.
+pub fn template(value: &str) -> (String, Option<i32>) {
+    if let Some((head, tail)) = value.split_once(CURSOR)
+        && !tail.contains(CURSOR)
+        && (!head.is_empty() || !tail.is_empty())
+    {
+        return (format!("{head}{tail}"), Some(head.chars().count() as i32));
+    }
+    (value.to_owned(), None)
+}
+
+pub fn expansion_cursor(cfg: &Config, part: &str, layout: &str) -> Option<i32> {
+    let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+    let value = entry(cfg, "expansions", word).or_else(|| {
+        entry(
+            cfg,
+            "expansions",
+            &convert(cfg, word, direction(word, layout)),
+        )
+    })?;
+    template(value).1
+}
+
 pub fn expansion(cfg: &Config, part: &str, layout: &str) -> bool {
     if !cfg.enabled("expand") || !cfg.lists.contains_key("expansions") {
         return false;
@@ -125,11 +150,11 @@ fn token(cfg: &Config, part: &str, layout: &mut &'static str) -> String {
     let converted = convert(cfg, word, source);
     if cfg.enabled("expand") {
         if let Some(text) = entry(cfg, "expansions", word) {
-            return format!("{text}{suffix}");
+            return template(text).0 + suffix;
         }
         if let Some(text) = entry(cfg, "expansions", &converted) {
             *layout = other(source);
-            return format!("{text}{suffix}");
+            return template(text).0 + suffix;
         }
     }
     if cfg.enabled("auto") {
@@ -300,6 +325,20 @@ mod tests {
                 "{input}"
             );
         }
+    }
+
+    #[test]
+    fn template_preserves_unicode_offsets_and_never_expands_input_as_a_command() {
+        let mut cfg = config();
+        cfg.lists
+            .entry("expansions".into())
+            .or_default()
+            .insert("тст".into(), "🙂 Ответ ({cursor})".into());
+        for token in ["тст", "ncn"] {
+            assert_eq!(preview(&cfg, token, "EN", false).0, "🙂 Ответ ()");
+            assert_eq!(expansion_cursor(&cfg, token, "EN"), Some(9));
+        }
+        assert_eq!(preview(&cfg, "{cursor}", "EN", false).0, "{cursor}");
     }
 
     #[test]

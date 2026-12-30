@@ -35,7 +35,8 @@ def exercise(k, target, cli):
         before = target.stat().st_mtime_ns
         k.type([39], [37])
         wait(lambda: target.exists() and target.stat().st_mtime_ns != before
-             and saved(target) == expected, label + " / " + repr(expected))
+             and saved(target) is not None, label + " / сохранение")
+        need(saved(target) == expected, f"{label} / {saved(target)!r}, ожидалось {expected!r}")
         need(k.source() == group, "Смена источника после сохранения")
         print("Writer", label, repr(saved(target)), group, flush=True)
         time.sleep(.2)
@@ -52,6 +53,24 @@ def exercise(k, target, cli):
     k.type([113] * 4, [50])
     k.type([54], [37])
     k.type([22])
+    if hasattr(k, "x") and not k.compositor:
+        APPS["interrupt_early"](k)
+        k.type([55], [37])
+        save("прерывание + вставка", "ghbdtn1234", "us")
+        fresh(0)
+    APPS["early_word"](k, save)
+    fresh(0)
+    k.type(APPS["GHBDTN"])
+    wait(lambda: k.source() == "ru", "ранняя замена перед отменой")
+    time.sleep(.2)
+    k.type([65])
+    k.type([45], CHORD)
+    wait(lambda: k.source() == "us", "возврат после ранней замены")
+    save("отмена ранней замены с пробелом", "ghbdtn ", "us")
+    fresh(0)
+    k.type(APPS["GHBDTN"] + [22, 57, 65], fast=True)
+    wait(lambda: k.source() == "ru", "быстрое исправление после удаления")
+    save("быстрый ввод", "привет ", "ru")
     for group, codes, original, converted in (
         (0, APPS["GHBDTN"], "ghbdtn", "привет"),
         (1, APPS["HELLO"], "руддщ", "hello"),

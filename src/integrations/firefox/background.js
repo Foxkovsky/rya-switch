@@ -23,6 +23,8 @@ browser.runtime.onMessage.addListener(async (message, sender) => {
     if (message.action === "detach") return badge(sender.tab.id, "");
     if (!sender.tab.active) return {ok: false};
     try {
+        // An active tab can belong to a background window.
+        if (!(await browser.windows.get(sender.tab.windowId)).focused) return {ok: false};
         return await browser.runtime.sendNativeMessage(host, message);
     } catch {
         await badge(sender.tab.id, "!");

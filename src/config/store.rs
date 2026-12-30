@@ -46,6 +46,14 @@ fn ensure_dir(dir: &Path) -> Result<(), String> {
 }
 
 pub(super) fn lock(dir: &Path) -> Result<File, String> {
+    acquire(dir, crate::records::is_history_host())
+}
+
+pub(super) fn try_lock(dir: &Path) -> Result<File, String> {
+    acquire(dir, true)
+}
+
+fn acquire(dir: &Path, nonblocking: bool) -> Result<File, String> {
     ensure_dir(dir)?;
     let file = OpenOptions::new()
         .read(true)
@@ -61,7 +69,7 @@ pub(super) fn lock(dir: &Path) -> Result<File, String> {
     }
     // A CLI writer may be waiting for this same GTK thread to acknowledge
     // a history reset. Leave the loop free to handle that request.
-    if crate::records::is_history_host() {
+    if nonblocking {
         file.try_lock()
             .map_err(|_| "Настройки меняются. Повторите команду.")?;
     } else {

@@ -144,14 +144,21 @@ pub fn play(cfg: &Config, event: &str) -> Result<(), String> {
         return Ok(());
     }
     system_sample(event)?;
-    let choice = cfg.get(&format!("sound-{event}"));
+    let field = format!("sound-{event}");
+    let choice = cfg.get(&field);
     if choice == "off" {
         return Ok(());
     }
     let (choice, event) = (choice.to_owned(), event.to_owned());
     enqueue(
         &PLAYER,
-        Box::new(move || playback(sample(&event, &choice)?)),
+        Box::new(move || {
+            // A queued key or layout sound may outlive its setting.
+            if Config::load().is_ok_and(|c| c.enabled("sounds") && c.get(&field) == choice) {
+                playback(sample(&event, &choice)?)?;
+            }
+            Ok(())
+        }),
     )
 }
 
@@ -172,12 +179,7 @@ fn playback(path: Option<PathBuf>) -> Result<(), String> {
     }
 }
 
-pub fn preview(cfg: &Config, event: &str) -> Result<(), String> {
-    let sound = sample(event, cfg.get(&format!("sound-{event}")))?;
-    enqueue(&PLAYER, Box::new(move || playback(sound)))
-}
-
-/// The short-lived CLI process must wait for the player before returning.
+/// The CLI or the GUI's dedicated worker waits for the result of a preview.
 pub fn preview_cli(cfg: &Config, event: &str) -> Result<(), String> {
     playback(sample(event, cfg.get(&format!("sound-{event}")))?)
 }

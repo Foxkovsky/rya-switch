@@ -77,8 +77,23 @@ def exercise(k, cli):
     k.type([38], [37])
     k.type([54], [37])
     k.type([22])
-    k.type([29], [64, 50])  # Alt+Shift+Y
-    time.sleep(.65)
+    def arm():
+        k.type([29], [64, 50])  # Alt+Shift+Y
+        time.sleep(.65)
+
+    if hasattr(k, "x") and not k.compositor:
+        apps["interrupt_early"](k, arm)
+        k.type([55], [37])
+        verify("ghbdtn1234", "us")
+        clear()
+    arm()
+    apps["early_word"](k, lambda step, text, lang: verify(text, lang))
+    clear()
+    k.type(gh)
+    verify("привет", "ru")
+    k.type([65])
+    manual(True)
+    verify("ghbdtn ", "us")
     for group, keys, result, next_char, lang, original in (
             (0, gh, "привет", "ы", "ru", "ghbdtn"),
             (1, apps["HELLO"], "hello", "s", "us", "руддщ")):
@@ -152,6 +167,8 @@ def run_test(binary: Path, runtime: Path, shell, keyboard_factory):
     profile = Path.cwd() / "firefox"
     with (profile / "user.js").open("a") as fp:
         fp.write('user_pref("marionette.port", 0);\n')
+        # Real focus changes must reach the test page during automation.
+        fp.write('user_pref("focusmanager.testmode", false);\n')
     with (Path.cwd() / "local.html").open("a") as fp:
         fp.write("""<input type="password" oninput="document.title='layout-test:'+this.value.length">""")
     cmd.insert(1, "--marionette")

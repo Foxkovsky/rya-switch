@@ -1,0 +1,246 @@
+//! Optional per-session IBus connection. Only this process's private socket
+//! carries the candidate word. The regular service socket only sees layout
+//! commands, as with the other adapters. No keys are read from input devices.
+use crate::{actions, config::Config, ipc};
+use serde::Deserialize;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::process::{Child, Command, Stdio};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
+use std::time::{Duration, Instant};
+
+const STARTING: u8 = 1;
+const ACTIVE: u8 = 2;
+const FAILED: u8 = 3;
+const OTHER: u8 = 4;
+const RELEASED: u8 = 5;
+const SUSPENDED: u8 = 6;
+
+#[derive(Default)]
+pub(crate) struct SystemInput {
+    requested: bool,
+    state: Arc<AtomicU8>,
+    process: Option<(Child, UnixStream)>,
+    rendered: u8,
+}
+
+impl SystemInput {
+    pub fn status(&self) -> &'static str {
+        match self.state.load(Ordering::Acquire) {
+            STARTING => " · IBus подключается",
+            ACTIVE => " · IBus подключён",
+            FAILED => " · IBus недоступен",
+            OTHER => " · IBus занят другим методом ввода",
+            SUSPENDED => " · IBus приостановлен",
+            RELEASED => " · IBus переключён пользователем",
+            _ => "",
+        }
+    }
+
+    pub fn update(&mut self, requested: bool) -> bool {
+        if self.requested != requested {
+            self.stop();
+            self.requested = requested;
+            if requested {
+                self.state = Arc::new(AtomicU8::new(STARTING));
+                match launch(self.state.clone()) {
+                    Ok(p) => self.process = Some(p),
+                    Err(_) => self.state.store(FAILED, Ordering::Release),
+                }
+            } else {
+                self.state = Arc::default();
+            }
+        }
+        if let Some((child, _)) = &mut self.process
+            && let Ok(Some(exit)) = child.try_wait()
+        {
+            self.process = None;
+            self.state.store(
+                match exit.code() {
+                    Some(4) => OTHER,
+                    Some(5) => RELEASED,
+                    _ => FAILED,
+                },
+                Ordering::Release,
+            );
+        }
+        let now = self.state.load(Ordering::Acquire);
+        std::mem::replace(&mut self.rendered, now) != now
+    }
+
+    fn stop(&mut self) {
+        if let Some((mut child, channel)) = self.process.take() {
+            // HUP also releases the engine if the parent is killed.
+            let _ = channel.shutdown(std::net::Shutdown::Both);
+            let until = Instant::now() + Duration::from_millis(900);
+            while Instant::now() < until {
+                if let Ok(Some(_)) = child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl Drop for SystemInput {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn launch(state: Arc<AtomicU8>) -> std::io::Result<(Child, UnixStream)> {
+    let (parent, python) = UnixStream::pair()?;
+    let mut pipe = BufReader::new(parent.try_clone()?);
+    let mut child = Command::new("/usr/bin/python3")
+        .args(["-I", "-B", "-c", include_str!("ibus.py")])
+        .stdin(OwnedFd::from(python.try_clone()?))
+        .stdout(OwnedFd::from(python))
+        .stderr(Stdio::null())
+        .spawn()?;
+    let thread = std::thread::Builder::new()
+        .name("ibus".into())
+        .spawn(move || {
+            loop {
+                let mut line = String::new();
+                if pipe.by_ref().take(4097).read_line(&mut line).is_err()
+                    || !line.ends_with('\n')
+                    || line.len() > 4096
+                {
+                    break;
+                }
+                if line == "suspended\n" {
+                    state.store(SUSPENDED, Ordering::Release);
+                    continue;
+                }
+                if line == "ready\n" {
+                    state.store(ACTIVE, Ordering::Release);
+                    continue;
+                }
+                let result = serde_json::from_str::<Request>(&line).ok().and_then(decide);
+                if writeln!(pipe.get_mut(), "{}", serde_json::json!(result)).is_err() {
+                    break;
+                }
+            }
+        });
+    if let Err(e) = thread {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(e);
+    }
+    Ok((child, parent))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Request {
+    app: String,
+    op: String,
+    word: String,
+    session: String,
+}
+
+fn allowed(cfg: &Config, app: &str, auto: bool) -> bool {
+    if !cfg.enabled("system-input")
+        || app.is_empty()
+        || app.len() > 160
+        || !app
+            .chars()
+            .all(|c| c.is_alphanumeric() || "._-".contains(c))
+        || (auto && !cfg.enabled("auto"))
+        || (!auto && !cfg.hotkeys_enabled())
+    {
+        return false;
+    }
+    // IBus supplies a client name, not a trusted title, directory or app ID.
+    // Unknown matches fail closed, including anonymous toolkit clients.
+    !cfg.lists.get("exceptions").is_some_and(|map| {
+        map.iter().any(|(key, mode)| {
+            (auto || mode == "all")
+                && (key.contains(':')
+                    || key.starts_with('/')
+                    || app.eq_ignore_ascii_case(key)
+                    || app == "unknown")
+        })
+    })
+}
+
+fn decide(r: Request) -> Option<(String, String)> {
+    let mut cfg = Config::load().ok()?;
+    let auto = matches!(r.op.as_str(), "space" | "begin");
+    if !allowed(&cfg, &r.app, auto)
+        || !matches!(r.op.as_str(), "space" | "manual" | "undo" | "begin")
+        || (r.op != "begin" && !(1..=64).contains(&r.word.chars().count()))
+        || !r
+            .word
+            .chars()
+            .all(|c| matches!(c, 'a'..='z' | 'A'..='Z' | 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё'))
+    {
+        return None;
+    }
+    let snapshot = ipc::send("bridge-state").ok()?;
+    let (active, session) = snapshot.split_once(' ')?;
+    if !matches!(active, "RU" | "EN")
+        || !session.starts_with("on ")
+        || ((!r.session.is_empty() || r.op == "undo") && r.session != session)
+    {
+        return None;
+    }
+    if r.op == "begin" {
+        return Some((active.into(), session.into()));
+    }
+    // System input only changes the layout of a single word. Never expand a
+    // template, paste anything or run a command in an arbitrary application.
+    for key in ["expand", "caps-lock", "double-caps", "double-space"] {
+        cfg.options.insert(key.into(), "false".into());
+    }
+    let (replacement, next) = actions::preview(&cfg, &r.word, active, !auto);
+    if replacement == r.word
+        || next == active
+        || !matches!(next.as_str(), "RU" | "EN")
+        || actions::preview(&cfg, &replacement, &next, true).0 != r.word
+        || !allowed(&Config::load().ok()?, &r.app, auto)
+        || ipc::send(&format!("layout {active} {next} {session}")).ok()? != "ok"
+    {
+        return None;
+    }
+    ipc::event(if auto {
+        "auto"
+    } else if r.op == "undo" {
+        "undo"
+    } else {
+        "convert"
+    });
+    Some((replacement, session.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ibus_is_local_opt_in_and_respects_unresolved_exceptions() {
+        let mut cfg = Config::default();
+        assert!(!allowed(&cfg, "xed", true));
+        cfg.options.insert("system-input".into(), "true".into());
+        assert!(allowed(&cfg, "xed", true));
+        let set = |cfg: &mut Config, k: &str, m: &str| {
+            cfg.lists
+                .insert("exceptions".into(), [(k.to_owned(), m.to_owned())].into());
+        };
+        set(&mut cfg, "xed", "auto");
+        assert!(!allowed(&cfg, "xed", true));
+        assert!(allowed(&cfg, "xed", false));
+        assert!(allowed(&cfg, "other", true));
+        assert!(!allowed(&cfg, "unknown", true));
+        for key in ["title:hidden", "dir:/opt", "id:org.example", "/usr/bin/xed"] {
+            set(&mut cfg, key, "all");
+            assert!(!allowed(&cfg, "xed", false));
+        }
+    }
+}

@@ -11,6 +11,7 @@ mod filters;
 mod gtk;
 mod ipc;
 mod records;
+mod system_input;
 mod transform;
 mod tray;
 
@@ -59,7 +60,13 @@ const HELP: &str = r#"Layout Switcher · RU ↔ EN
 Действия hotkeys
   convert, undo, case, translit, words, switch, expand, pause, search,
   accept-rule, reject-rule, copy-convert, copy-translit, paste-plain,
-  maximize, minimize, history-add, history-pick, diary-add, diary-clipboard
+  maximize, minimize, history-add, history-pick, diary-add, diary-clipboard,
+  convert-word, convert-selection, show, settings, diary-view, toggle-auto,
+  toggle-sound, expansion-add, expansion-pick
+Сброс всех назначений    layout-switcher reset hotkeys
+Системный ввод    layout-switcher set system-input true
+  Для совместимых полей IBus. Отключение — set system-input false.
+  Ctrl+Alt+J исправляет последнее слово, Ctrl+Alt+U отменяет исправление.
 Пример    layout-switcher put hotkeys convert '<Control>j'
 Команда shortcuts добавляет сочетания Ctrl+Alt+Shift с J для convert, K для undo и L для switch.
 Уже назначенные команды сохраняют свои клавиши. При конфликте с другим

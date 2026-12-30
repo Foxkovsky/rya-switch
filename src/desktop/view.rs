@@ -18,6 +18,7 @@ const TABS: &[(&str, &str, &str)] = &[
     ("search", "Поиск", "edit-find-symbolic"),
     ("privacy", "Приватность", "changes-prevent-symbolic"),
     ("profile", "Профиль", "avatar-default-symbolic"),
+    ("help", "Справка", "help-browser-symbolic"),
 ];
 fn page(key: &str) -> &'static str {
     match key {
@@ -166,7 +167,7 @@ impl View {
         button(row(pages["privacy"], 0), "Открыть дневник", "diary-view");
         hint(
             pages["sounds"],
-            "Введите system, off или полный путь к WAV. Примените значение галочкой или клавишей Enter.",
+            "Введите system для системного сигнала, off для тишины или полный путь к WAV. Подтвердите галочкой или Enter. Кнопка ▶ проигрывает сохранённый сигнал.",
         );
         hint(
             pages["settings"],
@@ -182,6 +183,38 @@ impl View {
             false,
         );
         hint(details, "Проверка версии по локальным данным APT");
+        let help = pages["help"];
+        for (topic, body) in [
+            (
+                "Первые шаги",
+                "На вкладке «Обзор» введите ghbdtn и нажмите «Исправить». Для проверки в документе откройте Xed кнопкой на этой вкладке. Наберите ghbdtn и пробел.",
+            ),
+            (
+                "Системный ввод",
+                "В настройках включите «Системный ввод через IBus». Проверьте статус подключения слева. В обычном поле с поддержкой замены текста наберите ghbdtn и пробел. Ctrl+Alt+J меняет последнее слово, Ctrl+Alt+U отменяет замену. В защищённых полях, программах без IBus и полях без поддержки исправления системный режим не работает.",
+            ),
+            (
+                "Клавиши и отмена",
+                "В разделе «Правила и клавиши» нажмите «Добавить сочетания». Ctrl + Alt + Shift вместе с J исправляет текст, K отменяет последнюю правку, L меняет язык. Свои назначения можно посмотреть в списке сочетаний.",
+            ),
+            (
+                "Поиск",
+                "В подключённой области только для чтения первая буква или двойной щелчок по слову могут открыть поиск. Включите эти действия отдельно на вкладке «Поиск». Запрос уходит в браузер только по кнопке «Искать в браузере».",
+            ),
+            (
+                "Приватность",
+                "Для полного исключения добавьте имя программы и значение all в список исключений. Дневник и история включаются отдельно. Сброс дневника удаляет его записи и пароль.",
+            ),
+            (
+                "Работа в фоне",
+                "Крестик скрывает окно. Чтобы открыть его снова, нажмите значок в трее или выполните layout-switcher show. «Приостановить» временно отключает обработку, а «Выйти» завершает работу.",
+            ),
+        ] {
+            label(help, topic, "section", false);
+            let paragraph = hint(help, body);
+            gtk_label_set_max_width_chars(paragraph, 64);
+        }
+        button(row(help, 0), "О программе", "page/profile");
         let search = pages["search"];
         let query = entry(row(search, 0), "Введите запрос");
         on(query, "changed", "query");
@@ -279,7 +312,7 @@ impl View {
         button(tools, "Отменить", "undo");
         hint(
             home,
-            "В новом окне Xed наберите ghbdtn и пробел. Уже открытые окна работают как обычно.",
+            "Для обычных окон включите «Системный ввод через IBus» в настройках. В совместимом поле наберите ghbdtn и пробел.",
         );
         let lists = pages["lists"];
         let list = pack(lists, gtk_combo_box_text_new(), false);
@@ -305,6 +338,10 @@ impl View {
         );
         button(row(lists, 0), "Добавить сочетания", "shortcuts");
         button(search, "Сбросить настройки поиска", "reset-search");
+        hint(
+            search,
+            "Автовызов доступен в подключённом тексте только для чтения. Исключения поиска задаются в разделе «Правила и клавиши» и сохраняются при сбросе.",
+        );
         let profile = pages["profile"];
         button(profile, "Проверить обновления", "updates");
         button(profile, "Поделиться приложением…", "share");
@@ -351,7 +388,9 @@ impl View {
             mark(b, "selected", key == name);
         }
         if name == "search" {
-            gtk_widget_grab_focus(self.query)
+            // Selecting the query would steal PRIMARY and clear the word
+            // the user just selected in a read-only document on X11.
+            gtk_entry_grab_focus_without_selecting(self.query)
         }
         if name == "home" {
             gtk_widget_grab_focus(self.sample)
@@ -378,7 +417,7 @@ impl View {
                 }
                 "translit" => "Строчная русская буква и латинское сочетание. Например, щ и sch.",
                 "search-exceptions" => {
-                    "Имя программы без пути и значение all. Поиск будет недоступен."
+                    "Имя программы без пути. Значение auto отключает автовызов, all также отключает команду поиска."
                 }
                 _ => {
                     "Имя программы, например xed или layout-switcher. all отключает обработку, auto отключает автоматику."

@@ -247,6 +247,10 @@ pub(super) unsafe fn press(view: P, event: P, cfg: &Config, symbol: u32, state: 
         }
     });
     let action = binding(cfg, symbol);
+    if !cfg.hotkeys_enabled() {
+        SCROLL_EPOCH.replace(None);
+        return false;
+    }
     if cfg.get("caps-action") != "scroll" {
         SCROLL_EPOCH.replace(None);
     }
@@ -320,7 +324,7 @@ pub(super) unsafe fn press(view: P, event: P, cfg: &Config, symbol: u32, state: 
     true
 }
 
-pub(super) unsafe extern "C" fn release(view: P, event: P, _: P) -> i32 {
+pub(super) unsafe extern "C" fn release(view: P, event: P, data: P) -> i32 {
     let Some(tap) = TAP.take() else { return 0 };
     let mut symbol = 0;
     let end = gdk_event_get_time(event);
@@ -333,7 +337,8 @@ pub(super) unsafe extern "C" fn release(view: P, event: P, _: P) -> i32 {
         return 0;
     }
     let Some(cfg) = preferences() else { return 0 };
-    if binding(&cfg, symbol) != tap.action
+    if !cfg.hotkeys_enabled()
+        || binding(&cfg, symbol) != tap.action
         || !usable(view, &cfg)
         || online().as_deref() != Some(&tap.epoch)
         || language() != Some(tap.language)
@@ -358,8 +363,8 @@ pub(super) unsafe extern "C" fn release(view: P, event: P, _: P) -> i32 {
         }
         _ => return 0,
     };
-    if lang != tap.language {
-        switch(lang);
+    if lang != tap.language && switch(lang) {
+        (*data.cast::<Editor>()).reset_word(true);
     }
     0
 }

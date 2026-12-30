@@ -26,13 +26,13 @@ unsafe extern "C" {
 
 // Equal offsets do not prove that the same selection survived a nested GTK
 // signal. Watch mutations without reading a single character in manual mode.
-pub(super) struct SelectionWatch {
+pub(in crate::editor) struct SelectionWatch {
     dirty: Box<Cell<bool>>,
     handlers: Vec<(P, u64)>,
 }
 
 impl SelectionWatch {
-    pub(super) unsafe fn new(buf: P) -> Self {
+    pub(in crate::editor) unsafe fn new(buf: P) -> Self {
         unsafe extern "C" fn changed(_: P, flag: P) {
             (*flag.cast::<Cell<bool>>()).set(true);
         }
@@ -79,7 +79,7 @@ impl SelectionWatch {
         self.handlers.push((g_object_ref(object), id));
     }
 
-    pub(super) fn unchanged(&self) -> bool {
+    pub(in crate::editor) fn unchanged(&self) -> bool {
         !self.dirty.get()
     }
 }

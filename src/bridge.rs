@@ -87,7 +87,11 @@ fn run(app: &str, action: &str, request: Request) -> Option<Value> {
         layout,
     } = request;
     let mut cfg = Config::load().ok()?;
-    if title.len() > 4096 || !allowed(&cfg, app, &title, action == "auto") {
+    let automatic = matches!(action, "auto" | "early");
+    if title.len() > 4096
+        || !allowed(&cfg, app, &title, automatic)
+        || (matches!(action, "word" | "selection") && !cfg.hotkeys_enabled())
+    {
         return None;
     }
     let snapshot = ipc::send("bridge-state").ok()?;
@@ -111,7 +115,7 @@ fn run(app: &str, action: &str, request: Request) -> Option<Value> {
     }
     let (result, mut next) = match action {
         "check" => (String::new(), active.to_string()),
-        "auto" | "selection" | "word" => {
+        "auto" | "early" | "selection" | "word" => {
             let selection = action == "selection";
             if text.trim().is_empty()
                 || text.chars().count() > if selection { 1024 } else { 128 }
@@ -131,7 +135,11 @@ fn run(app: &str, action: &str, request: Request) -> Option<Value> {
                     return None;
                 }
             }
-            actions::preview(&cfg, &text, active, action != "auto")
+            if action == "early" {
+                actions::early(&cfg, &text, active)?
+            } else {
+                actions::preview(&cfg, &text, active, !automatic)
+            }
         }
         _ => return None,
     };

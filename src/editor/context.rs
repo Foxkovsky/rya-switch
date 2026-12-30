@@ -2,6 +2,7 @@
 use super::*;
 use crate::transform;
 mod clipboard_ui;
+pub(super) use clipboard_ui::templates;
 pub(super) mod diary_copy;
 #[link(name = "libgtk-3.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
@@ -14,10 +15,10 @@ unsafe extern "C" {
     fn gtk_window_unmaximize(w: P);
     fn gtk_window_iconify(w: P);
     fn gtk_window_get_application(w: P) -> P;
-    fn gtk_text_buffer_get_insert(buf: P) -> P;
+    pub(super) fn gtk_text_buffer_get_insert(buf: P) -> P;
     fn gtk_text_buffer_get_char_count(buf: P) -> i32;
-    fn gtk_text_buffer_get_iter_at_mark(buf: P, i: *mut Iter, m: P);
-    fn gtk_text_buffer_get_iter_at_offset(buf: P, i: *mut Iter, n: i32);
+    pub(super) fn gtk_text_buffer_get_iter_at_mark(buf: P, i: *mut Iter, m: P);
+    pub(super) fn gtk_text_buffer_get_iter_at_offset(buf: P, i: *mut Iter, n: i32);
     fn gtk_text_buffer_select_range(buf: P, i: *const Iter, b: *const Iter);
     fn gtk_text_buffer_place_cursor(buf: P, i: *const Iter);
     fn gtk_popover_new(w: P) -> P;
@@ -37,7 +38,7 @@ unsafe extern "C" {
 #[link(name = "libgobject-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
     fn g_object_ref_sink(o: P) -> P;
-    fn g_object_ref(o: P) -> P;
+    pub(super) fn g_object_ref(o: P) -> P;
     fn g_signal_handler_disconnect(o: P, handler: u64);
 }
 #[link(name = "libgdk-3.so.0", kind = "dylib", modifiers = "+verbatim")]
@@ -135,7 +136,7 @@ pub(super) fn source(s: &str) -> &'static str {
     }
 }
 
-unsafe fn bounds(buf: P) -> (i32, i32, i32) {
+pub(super) unsafe fn bounds(buf: P) -> (i32, i32, i32) {
     let (mut a, mut z) = (Iter::default(), Iter::default());
     gtk_text_buffer_get_selection_bounds(buf, &mut a, &mut z);
     (
@@ -266,12 +267,16 @@ impl<'a> Target<'a> {
             let (mut a, mut z) = (Iter::default(), Iter::default());
             gtk_text_buffer_get_iter_at_offset(buf, &mut a, start);
             gtk_text_buffer_get_iter_at_offset(buf, &mut z, start + old.chars().count() as i32);
-            if !editable(&a, &z) || selected_text(buf, &a, &z).as_deref() != Some(old) {
+            if !editable(&a, &z)
+                || (!old.is_empty() && selected_text(buf, &a, &z).as_deref() != Some(old))
+            {
                 return false;
             }
             // A delete-range handler can veto GTK's default deletion.
             let remaining = gtk_text_buffer_get_char_count(buf) - old.chars().count() as i32;
-            gtk_text_buffer_delete(buf, &mut a, &mut z);
+            if !old.is_empty() {
+                gtk_text_buffer_delete(buf, &mut a, &mut z);
+            }
             if gtk_text_buffer_get_char_count(buf) != remaining {
                 return false;
             }

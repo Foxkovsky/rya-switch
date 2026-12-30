@@ -145,6 +145,33 @@ fn every_list_can_be_edited_and_cleared() {
 }
 
 #[test]
+fn editor_commands_reset_independently_of_rules_and_automation() {
+    let p = Profile::new();
+    p.ok(&["set", "auto", "false"]);
+    p.ok(&["set", "hotkeys-with-auto", "true"]);
+    p.ok(&["put", "expansions", "ответ", "Ответ ({cursor})"]);
+    for action in [
+        "convert-word",
+        "convert-selection",
+        "expansion-add",
+        "expansion-pick",
+        "settings",
+        "show",
+        "diary-view",
+        "toggle-sound",
+        "toggle-auto",
+    ] {
+        p.ok(&["put", "hotkeys", action, "<Control>j"]);
+        p.fail(&["put", "hotkeys", "convert", "<Control>j"]);
+        p.ok(&["reset", "hotkeys"]);
+        assert_eq!(p.ok(&["list", "hotkeys"]), "{}");
+    }
+    assert_eq!(p.ok(&["get", "auto"]), "false");
+    assert_eq!(p.ok(&["get", "hotkeys-with-auto"]), "true");
+    assert!(p.ok(&["list", "expansions"]).contains("Ответ ({cursor})"));
+}
+
+#[test]
 fn conflicting_accelerators_do_not_replace_working_shortcuts() {
     let p = Profile::new();
     p.ok(&["put", "hotkeys", "convert", "<Control>j"]);
@@ -208,6 +235,7 @@ fn import_validates_before_replacing_profile_and_preserves_local_choices() {
     let from = Profile::new();
     let to = Profile::new();
     for key in [
+        "system-input",
         "autostart",
         "history",
         "history-persist",
@@ -235,6 +263,7 @@ fn import_validates_before_replacing_profile_and_preserves_local_choices() {
         assert_eq!(from.ok(&["list", list]), to.ok(&["list", list]));
     }
     for key in [
+        "system-input",
         "autostart",
         "history",
         "history-persist",
@@ -246,9 +275,11 @@ fn import_validates_before_replacing_profile_and_preserves_local_choices() {
     }
     assert!(!to.entry().exists());
     to.ok(&["set", "autostart", "true"]);
+    to.ok(&["set", "system-input", "true"]);
     to.ok(&["import", name]);
     assert!(to.entry().is_file());
     assert_eq!(to.ok(&["get", "autostart"]), "true");
+    assert_eq!(to.ok(&["get", "system-input"]), "true");
     let before = fs::read(to.config()).unwrap();
     portable["config"]["options"]["indicator"] = "invalid".into();
     for content in [

@@ -126,6 +126,7 @@ Section: utils
 Priority: optional
 Depends: libc6 (>= {info['glibc']}), libgcc-s1, libgtk-3-0t64, libcairo2, libgdk-pixbuf-2.0-0, libglib2.0-0t64, libx11-6, libsodium23, glycin-loaders, libhunspell-1.7-0, hunspell-ru, hunspell-en-us, hicolor-icon-theme
 Recommends: libgtk-layer-shell0, xdg-utils, libnotify-bin, sound-theme-freedesktop, pulseaudio-utils | pipewire-bin
+Suggests: ibus, ibus-gtk3, ibus-gtk4, gir1.2-ibus-1.0, python3-gi
 X-Git-Commit: {info['commit']}
 Description: Russian and English keyboard layout switcher with GTK 3 controls
 """)

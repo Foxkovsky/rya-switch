@@ -28,6 +28,7 @@ def key(name):
 
 
 SPACE, CONVERT, UNDO = key("SPACE"), key("J"), key("K")
+FIRST, LAST = key("A"), key("Z")
 CHORD = sum(uno.getConstantByName("com.sun.star.awt.KeyModifier." + name)
             for name in ("SHIFT", "MOD1", "MOD2"))
 
@@ -91,21 +92,27 @@ class Writer(unohelper.Base, XKeyHandler, XFocusListener, XModifyListener):
         self.frame = self.controller.Frame
         self.url = doc.URL
         self.done = threading.Event()
-        self.last = self.source = None
+        self.last = self.source = self.early = None
         self.busy = False
+        self.pending = None
+        self.letters = 0
         doc.addModifyListener(self)
         self.controller.addKeyHandler(self)
 
     def disposing(self, event):
+        self.cancel()
         self.last = None
         if event.Source == self.doc or event.Source == self.controller:
             self.done.set()
 
     def modified(self, event):
+        self.cancel()
         self.last = None
 
     def focusLost(self, event):
-        self.last = None
+        self.cancel()
+        self.letters = 0
+        self.last = self.early = None
 
     def focusGained(self, event):
         pass
@@ -130,8 +137,14 @@ class Writer(unohelper.Base, XKeyHandler, XFocusListener, XModifyListener):
                 and (not selected or self.doc.Text.compareRegionStarts(cursor, here) == 0))
 
     def keyPressed(self, event):
+        self.cancel()
+        self.letters = self.letters + 1 if not event.Modifiers and FIRST <= event.KeyCode <= LAST else 0
         previous, self.last = self.last, None
         auto = event.KeyCode == SPACE and event.Modifiers == 0
+        if auto:
+            previous = self.early
+        if auto or not event.Modifiers:
+            self.early = None
         if self.busy or not (auto or event.Modifiers == CHORD and event.KeyCode in (CONVERT, UNDO)):
             return False
         self.busy = True
@@ -146,10 +159,47 @@ class Writer(unohelper.Base, XKeyHandler, XFocusListener, XModifyListener):
         finally:
             self.busy = False
 
+    def cancel(self):
+        pending, self.pending = self.pending, None
+        if pending:
+            pending.cancel()
+
     def keyReleased(self, event):
+        if self.busy or self.letters < 6 or not FIRST <= event.KeyCode <= LAST:
+            return False
+        try:
+            title = self.frame.Title
+            if not self.active(event, title):
+                return False
+            if self.source is None:
+                self.source = event.Source
+                self.source.addFocusListener(self)
+            cursor = body_range(self.doc, self.controller)
+            if (event.Source != self.source or cursor is None or not cursor.isCollapsed()
+                    or not plain(cursor)):
+                return False
+
+            # Keep only the caret until the quiet period has passed. The normal
+            # session and protected-field checks precede any reading of a word.
+            def finish():
+                try:
+                    if self.pending is timer and self.still_here(event, title, cursor, "", False):
+                        self.handle(event, True, None, timer)
+                except Exception:
+                    pass  # The document or its view may have been closed.
+                finally:
+                    if self.pending is timer:
+                        self.pending = None
+
+            self.cancel()
+            timer = self.pending = threading.Timer(.2, finish)
+            timer.daemon = True
+            timer.start()
+        except Exception:
+            self.cancel()
         return False
 
-    def handle(self, event, auto, previous):
+    def handle(self, event, auto, previous, early=None):
         title = self.frame.Title
         if not self.active(event, title):
             return False
@@ -165,7 +215,10 @@ class Writer(unohelper.Base, XKeyHandler, XFocusListener, XModifyListener):
         if event.Source != self.source:
             return False
         selected = not cursor.isCollapsed()
-        undo = event.KeyCode == UNDO
+        if early and (self.pending is not early or selected):
+            return False
+        undo = not auto and event.KeyCode == UNDO
+        trailing = False
         if undo:
             if not previous:
                 return False
@@ -186,14 +239,25 @@ class Writer(unohelper.Base, XKeyHandler, XFocusListener, XModifyListener):
                 if not found:
                     return False
                 word, tail = found
-                action = "auto" if auto else "word"
+                action = "early" if early else "auto" if auto else "word"
             if not word or not word.isprintable() or not plain(cursor):
                 return False
-            decision = bridge(action, text=word, title=title)
-            if not decision or decision["text"] == word:
+            if early and (not re.fullmatch(r"[a-zа-я]{6,48}", word)
+                          or re.search(r"[aeiouyаеиоуыэюя]", word)):
                 return False
+            decision = bridge(action, text=word, title=title)
+            if not decision:
+                return False
+            if decision["text"] == word:
+                # Insert this separator ourselves, as on a boundary edit. Writer
+                # would otherwise capitalise the newly corrected first word.
+                if (action != "auto" or not previous or previous[1] != word
+                        or previous[4] != initial["source"] or previous[6] != initial["epoch"]
+                        or self.doc.Text.compareRegionEnds(previous[0], cursor) != 0):
+                    return False
+                trailing = True
             old = word + tail
-            new = decision["text"] + (" " if auto else tail)
+            new = decision["text"] + (" " if auto and not early else tail)
             source, layout, epoch = decision["source"], decision["layout"], decision["epoch"]
 
         if not new.isprintable() or not 1 <= len(new) <= 1024:
@@ -210,12 +274,13 @@ class Writer(unohelper.Base, XKeyHandler, XFocusListener, XModifyListener):
         if (not state or state["epoch"] != epoch or initial["epoch"] != epoch
                 or state["source"] != source or not undo and initial != state):
             return False
-        if not self.still_here(event, title, cursor, old, selected):
+        if not self.still_here(event, title, cursor, old, selected) or early and self.pending is not early:
             return False
         # One UNO replacement, without dispatching Paste, temporary clipboard
         # contents, synthesized keys, global handlers or automatic document saves.
         cursor.String = new
-        self.wrote = True
+        if not early:
+            self.wrote = True
         if cursor.String != new or not self.active(event, title):
             return True
         view = self.controller.ViewCursor
@@ -228,8 +293,11 @@ class Writer(unohelper.Base, XKeyHandler, XFocusListener, XModifyListener):
                                            layout=layout, epoch=epoch):
             layout = source
         if not undo:
-            self.last = (cursor.End, new, old + (" " if auto else ""), selected,
+            if trailing:
+                old, source = previous[2], previous[5]
+            self.last = (cursor.End, new, old + (" " if auto and not early else ""), selected,
                          layout, source, epoch)
+            self.early = self.last if early else None
         return True
 
 

@@ -204,6 +204,8 @@ pub fn headless() -> Result<(), String> {
     if !open_display() {
         return Err("Нет доступного дисплея X11 или Wayland".into());
     }
+    let mut input = crate::system_input::SystemInput::default();
+    let mut refresh = Instant::now();
     let mut paused = false;
     let mut epoch = 0u64;
     let mut poll = libc::pollfd {
@@ -212,6 +214,12 @@ pub fn headless() -> Result<(), String> {
         revents: 0,
     };
     loop {
+        if Instant::now() >= refresh {
+            let enabled =
+                crate::config::Config::load().is_ok_and(|cfg| cfg.enabled("system-input"));
+            input.update(enabled);
+            refresh = Instant::now() + Duration::from_millis(300);
+        }
         // No widgets, tray, notifications or GTK main loop. Drain display events
         // periodically and wake immediately for a request from an editor.
         for _ in 0..16 {
@@ -254,7 +262,7 @@ pub fn headless() -> Result<(), String> {
                     epoch += 1;
                 }
                 format!(
-                    "{} · {} · без окна и трея{} · PID {}",
+                    "{} · {} · без окна и трея{}{} · PID {}",
                     if paused {
                         "Пауза"
                     } else {
@@ -262,6 +270,7 @@ pub fn headless() -> Result<(), String> {
                     },
                     crate::editor::language().unwrap_or("—"),
                     crate::cinnamon::status_suffix(),
+                    input.status(),
                     std::process::id()
                 )
             }

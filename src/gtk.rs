@@ -60,6 +60,7 @@ unsafe extern "C" {
     pub fn gtk_entry_set_width_chars(w: P, n: i32);
     pub fn gtk_entry_set_text(w: P, t: *const c_char);
     pub fn gtk_entry_get_text(w: P) -> *const c_char;
+    pub fn gtk_entry_grab_focus_without_selecting(w: P);
     pub fn gtk_button_new_with_label(s: *const c_char) -> P;
     pub fn gtk_button_set_label(w: P, s: *const c_char);
     pub fn gtk_button_new() -> P;

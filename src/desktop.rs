@@ -50,6 +50,7 @@ struct Desktop {
     worker: Option<mpsc::Receiver<Result<String, String>>>,
     invalid: bool,
     pending_import: Option<String>,
+    input: crate::system_input::SystemInput,
 }
 pub fn serve() -> Result<(), String> {
     let socket = ipc::listen().map_err(|e| e.to_string())?;
@@ -79,6 +80,7 @@ pub fn serve() -> Result<(), String> {
             worker: None,
             invalid: false,
             pending_import: None,
+            input: Default::default(),
         });
         d.view.populate(&d.cfg, None);
         d.render();
@@ -140,7 +142,8 @@ impl Desktop {
                         .into()
                 }
                 "show" | "settings" | "start" | "status" | "pause" | "resume" | "stop"
-                | "search" | "share" | "diary-view" | "toggle-pause" => {
+                | "search" | "share" | "diary-view" | "toggle-pause" | "toggle-auto"
+                | "toggle-sound" => {
                     self.dispatch(&cmd);
                     if self.quitting {
                         "Остановлен".to_string()
@@ -158,8 +161,10 @@ impl Desktop {
                         let accepted = client.write_all(b"ok").is_ok();
                         drop(client);
                         if accepted {
-                            write(self.view.query, q);
+                            quiet(|| write(self.view.query, ""));
                             self.view.show("search");
+                            write(self.view.query, q);
+                            self.query();
                             gtk_editable_set_position(self.view.query, -1);
                         }
                         continue;
@@ -175,6 +180,11 @@ impl Desktop {
                             "undo" | "convert" | "expand" | "auto" | "key" | "typo"
                         )
                     {
+                        // Honour a just-written CLI notification setting without
+                        // re-reading the profile on ordinary keystrokes.
+                        if event == "auto" {
+                            self.reload();
+                        }
                         let _ = tray::play(&self.cfg, event);
                         if event == "auto" && self.cfg.enabled("notifications") {
                             self.tray.notify(tray::Notice::Corrected);
@@ -197,6 +207,12 @@ impl Desktop {
         if self.last_tick.elapsed() >= Duration::from_millis(250) {
             self.last_tick = Instant::now();
             self.reload();
+            if self
+                .input
+                .update(!self.invalid && self.cfg.enabled("system-input"))
+            {
+                self.render();
+            }
             let lang = editor::language().unwrap_or("—");
             if lang != self.layout {
                 let changed = self.layout != "—" && lang != "—";
@@ -270,7 +286,7 @@ impl Desktop {
     }
     fn summary(&self) -> String {
         format!(
-            "{} · {} · авто {} · трей {} · окно {}{} · PID {}",
+            "{} · {} · авто {} · трей {} · окно {}{}{} · PID {}",
             if self.paused {
                 "Пауза"
             } else {
@@ -293,6 +309,7 @@ impl Desktop {
                 "скрыто"
             },
             crate::cinnamon::status_suffix(),
+            self.input.status(),
             std::process::id()
         )
     }
@@ -317,6 +334,10 @@ impl Desktop {
             } else {
                 "\nИстория в памяти"
             });
+        }
+        if let Some(message) = self.input.status().strip_prefix(" · ") {
+            state.push('\n');
+            state.push_str(message);
         }
         set(v.status, &state);
         mark(v.status, "running", !self.paused);
@@ -469,11 +490,12 @@ impl Desktop {
                 });
                 v.message("Редактор Xed запускается в отдельном окне.");
             }
-            "settings" | "search" => v.show(cmd),
+            "settings" | "search" | "help" | "profile" => v.show(cmd),
             "stop" => self.quitting = true,
             "pause" | "resume" | "toggle-pause" => {
                 let paused = cmd == "pause" || (cmd == "toggle-pause" && !self.paused);
                 if paused != self.paused {
+                    self.reload();
                     self.paused = paused;
                     self.epoch += 1;
                     self.undo = None;
@@ -488,6 +510,7 @@ impl Desktop {
                 }
             }
             "toggle-auto" | "toggle-sound" => {
+                self.reload();
                 let key = if cmd == "toggle-auto" {
                     "auto"
                 } else {
@@ -641,7 +664,22 @@ impl Desktop {
                             self.save(&["reset", key])?;
                             self.view.populate(&self.cfg, None);
                         }
-                        "play" => tray::preview(&self.cfg, key)?,
+                        "play" => {
+                            let field = format!("sound-{key}");
+                            if self.cfg.get(&field) != v.field(&field) {
+                                return Err("Сначала примените значение галочкой или Enter.".into());
+                            }
+                            if self.cfg.get(&field) == "off" {
+                                return Err("Сигнал для этого события отключён.".into());
+                            }
+                            let cfg = self.cfg.clone();
+                            let event = key.to_owned();
+                            self.worker(move || {
+                                tray::preview_cli(&cfg, &event)?;
+                                Ok("Сигнал воспроизведён.".into())
+                            })?;
+                            self.view.message("Воспроизведение сигнала…");
+                        }
                         _ => {}
                     }
                 }

@@ -47,6 +47,9 @@ unsafe extern "C" {
 pub(super) unsafe extern "C" fn edited(_: P, data: P) {
     (*data.cast::<Editor>()).undo = None;
 }
+pub(super) unsafe fn at_start(view: P) -> bool {
+    gtk_editable_get_position(view) == 0
+}
 
 unsafe fn slice(w: P, left: i32, right: i32) -> String {
     let raw = gtk_editable_get_chars(w, left, right);
@@ -205,7 +208,15 @@ pub(super) unsafe fn key(w: P, event: P, data: P) -> i32 {
         (*ed).undo = None;
         return 0;
     }
-    let action = shortcut(&cfg, symbol, mods, event);
+    let action = match shortcut(&cfg, symbol, mods, event) {
+        command @ ("convert-word" | "convert-selection") => {
+            if marks(w).reverse.is_some() != (command == "convert-selection") {
+                return 1;
+            }
+            "convert"
+        }
+        command => command,
+    };
     let auto = action.is_empty() && symbol == 32 && mods == 0 && exclusion.is_none();
     if !auto && !matches!(action, "convert" | "undo" | "switch") {
         if mods == 0 {
@@ -223,9 +234,11 @@ pub(super) unsafe fn key(w: P, event: P, data: P) -> i32 {
     }
     let current = language();
     if action == "switch" {
-        return current
-            .is_some_and(|l| switch(if l == "EN" { "RU" } else { "EN" }))
-            .into();
+        let switched = current.is_some_and(|l| switch(if l == "EN" { "RU" } else { "EN" }));
+        if switched {
+            (*ed).reset_word(true);
+        }
+        return switched.into();
     }
     let field = Field {
         w,
@@ -290,6 +303,8 @@ pub(super) unsafe fn key(w: P, event: P, data: P) -> i32 {
         selection: field.marks.reverse,
         tail: 0,
         learn: false,
+        early: false,
+        template: None,
         lang: if changed { current } else { None },
     });
     ipc::event(if auto { "auto" } else { "convert" });

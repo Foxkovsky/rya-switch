@@ -27,10 +27,13 @@ for prompt in "$PS0" "$PS2"; do
 done
 capture() {
     printf '%s\t%s\t%s\n' "$READLINE_POINT" "$_lst_focus" "$READLINE_LINE" > "$TEST_RESULT"
+    [[ $1 == keep ]] && return 0
     READLINE_LINE=
     READLINE_POINT=0
+    _lst_early_prefix=
 }
 bind -x '"\C-g":capture' || exit 1
+bind -x '"\C-t":capture keep' || exit 1
 printf '%s\n' "$BASHPID" "$HOME" "$GDK_BACKEND" "$XDG_SESSION_TYPE" "$LAYOUT_SWITCHER_BIN" > "$TEST_READY"
 """
 
@@ -52,7 +55,7 @@ def exercise(k, cli, ready, result, mode, binary, env, shell, keyboard_factory):
     def snapshot(label, expected, language, point=None):
         wait(lambda: k.source() == language, label + " / раскладка")
         time.sleep(.25)
-        send([42], ctrl=True)  # Test-only Ctrl+G, no Enter.
+        send([28 if label in ("W1", "перед отменой") else 42], ctrl=True)  # Keep W1 for W2. Never Enter.
         wait(lambda: result.exists() and result.read_bytes().endswith(b"\n"), label + " / Ctrl+G")
         cursor, focus, text = result.read_text().removesuffix("\n").split("\t", 2)
         result.unlink()
@@ -81,6 +84,18 @@ def exercise(k, cli, ready, result, mode, binary, env, shell, keyboard_factory):
         time.sleep(.2)
 
     word = apps["GHBDTN"]
+    k.prepare(0)
+    if hasattr(k, "x") and not k.compositor:
+        apps["interrupt_early"](k)
+        snapshot("прерывание", "ghbdtn", "us")
+    apps["early_word"](k, snapshot)
+    k.prepare(0)
+    send(word)
+    wait(lambda: k.source() == "ru", "ранняя замена перед отменой")
+    time.sleep(.2)
+    send([65])
+    command(30)
+    snapshot("отмена ранней замены с пробелом", "ghbdtn ", "us")
     for group, keys, lang, expected, following in (
             (0, word, "ru", "привет ", "ы"),
             (1, apps["HELLO"], "us", "hello ", "s")):
@@ -101,6 +116,9 @@ def exercise(k, cli, ready, result, mode, binary, env, shell, keyboard_factory):
     send(word)
     command(25)
     wait(lambda: k.source() == "ru", "ручное исправление перед отменой")
+    # The compositor reports RU before the shell has received the reply.
+    # Inspect the actual line before sending a second command.
+    snapshot("перед отменой", "привет", "ru")
     command(30)  # Ctrl+X, Ctrl+U
     snapshot("отмена слова", "ghbdtn", "us")
     send(word + [22, 57, 65], fast=True)

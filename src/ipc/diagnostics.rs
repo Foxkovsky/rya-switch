@@ -123,6 +123,6 @@ pub(super) fn describe() -> String {
         Err(reason) => format!("Чтение источника — {reason}, переключение недоступно."),
     };
     format!(
-        "{backend}\n{status}\nПравка текста — в подключённом редакторе GTK 3. Глобальный перехват ввода недоступен."
+        "{backend}\n{status}\nПравка текста — в подключённом редакторе GTK 3 или через системный ввод IBus в совместимом поле. Проверьте set system-input и status."
     )
 }

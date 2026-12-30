@@ -175,6 +175,67 @@ def launched(command, env, trace):
                 app.wait(timeout=3)
 
 
+def early_word(k, verify):
+    """W1, W2 in one buffer. Only the outer Xvfb needs resynchronising."""
+    k.prepare(0)
+    k.type(GHBDTN)
+    X["wait_until"](lambda: k.focused() and k.source() == "ru", "W1 до пробела")
+    verify("W1", "привет", "ru")
+    if k.compositor:
+        # The nested compositor changed group, but the outer XTest seat did not.
+        need(k.x.XkbLockGroup(k.display, 256, 1), "Группа Xvfb")
+        k.x.XSync(k.display, False)
+        need(k.group() == 1 and k.source() == "ru", "Физические клавиши W2")
+    k.type([65] + HELLO + [65])
+    X["wait_until"](lambda: k.focused() and k.source() == "us", "W2 после пробела")
+    verify("W2", "привет hello ", "us")
+
+
+def interrupt_early(k, arm=None):
+    """X11 only. Leave a second real document selected during the pending edit."""
+    need(k.focused() and not k.compositor and k.source() == "us", "Исходное окно")
+    window = lambda: sp.check_output(["xdotool", "getactivewindow"], text=True).strip()
+    def activate(wid, keyboard):
+        sp.run(["xdotool", "windowactivate", "--sync", wid], timeout=3, check=True)
+        X["wait_until"](keyboard.focused, "Смена фокуса")
+
+    def contents(name):
+        return sp.run(["xclip", "-selection", name, "-o"], capture_output=True, timeout=3).stdout
+
+    first = window()
+    target = Path.cwd() / "layout-test-interrupt.txt"
+    target.write_text("1234 other\n")
+    with launched(["xed", "--standalone", target], os.environ, Path("interrupt.log")) as proc:
+        other = Keyboard(proc, None, None)
+        try:
+            X["wait_until"](other.focused, "Тестовое окно Xed")
+            second = window()
+            time.sleep(.4)
+            other.type([110], [37])
+            other.type([114] * 4, [50])
+            need(contents("primary") == b"1234", "Выделение в Xed")
+            clipboard = contents("clipboard")
+            activate(first, k)
+            if arm:
+                arm()
+            need(k.source() == "us" and k.focused(), "До прерывания ожидается EN")
+            k.type(GHBDTN[:-1])
+            started = time.monotonic()
+            k.type(GHBDTN[-1:])
+            activate(second, other)
+            print("A08 X11 — переход в Xed", round(1000 * (time.monotonic() - started)), "мс", k.source(), flush=True)
+            time.sleep(.65)
+            check = k.source(), k.focused(), contents("primary") == b"1234", contents("clipboard") == clipboard
+            need(check == ("us", False, True, True), f"Язык, фокус, выделение и буфер — {check}")
+            other.type([114, 39])  # Collapse at the right edge, then mark the caret.
+            other.type([39], [37])
+            X["wait_until"](lambda: target.read_text() == "1234s other\n", "Текст и курсор Xed")
+            activate(first, k)
+        finally:
+            other.x.XCloseDisplay(other.display)
+    X["wait_until"](k.focused, "Возврат после прерывания")
+
+
 def exercise(app, k, target, cli):
     for _ in range(150):
         if k.focused():

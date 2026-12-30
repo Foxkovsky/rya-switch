@@ -39,6 +39,13 @@ macro_rules! settings {
 
 settings! {
     ("auto", "Автоматическое исправление", "bool", "true"),
+    ("hotkeys-with-auto", "Отключать сочетания вместе с автоматикой", "bool", "false"),
+    ("ignore-backspace", "Не исправлять слово после Backspace", "bool", "false"),
+    ("ignore-delete", "Не исправлять слово после Delete", "bool", "false"),
+    ("ignore-arrows", "Не исправлять слово после стрелок", "bool", "false"),
+    ("ignore-tab", "Не исправлять по Tab", "bool", "false"),
+    ("ignore-enter", "Не исправлять по Enter", "bool", "false"),
+    ("system-input", "Системный ввод через IBus", "bool", "false"),
     ("autostart", "Запускать при входе", "bool", "false"),
     ("floating", "Плавающий индикатор", "bool", "false"),
     ("pinned", "Закрепить индикатор", "bool", "false"),
@@ -55,6 +62,7 @@ settings! {
     ("caps-lock", "Исправлять случайный Caps Lock", "bool", "false"),
     ("double-space", "Запятая по двойному пробелу", "bool", "false"),
     ("expand", "Автозамены", "bool", "true"),
+    ("expansion-hints", "Подсказки при вставке шаблона", "bool", "true"),
     ("history", "История буфера", "bool", "false"),
     ("clipboard-preview", "Показывать результат преобразования буфера", "bool", "false"),
     ("single-line", "Исправлять однострочные поля GTK", "bool", "false"),
@@ -90,6 +98,7 @@ settings! {
 
 // These switches require separate, explicit consent on each machine.
 const LOCAL_ONLY: &[&str] = &[
+    "system-input",
     "autostart",
     "diary",
     "diary-on-copy",
@@ -209,6 +218,10 @@ impl Config {
         self.get(key) == "true"
     }
 
+    pub fn hotkeys_enabled(&self) -> bool {
+        self.enabled("auto") || !self.enabled("hotkeys-with-auto")
+    }
+
     /// Literal rules are case-insensitive. An explicit "=" or "~" controls
     /// case. Whole words win over prefixes, then substrings, then length.
     pub fn rule(&self, word: &str) -> Option<&str> {
@@ -309,6 +322,15 @@ impl Config {
                         if !matches!(
                             key.as_str(),
                             "search"
+                                | "settings"
+                                | "show"
+                                | "toggle-auto"
+                                | "toggle-sound"
+                                | "diary-view"
+                                | "expansion-add"
+                                | "expansion-pick"
+                                | "convert-word"
+                                | "convert-selection"
                                 | "pause"
                                 | "convert"
                                 | "undo"
@@ -375,6 +397,9 @@ impl Config {
             ["set", key, value] => {
                 self.options.insert((*key).into(), (*value).into());
             }
+            ["reset", "hotkeys"] => {
+                self.lists.remove("hotkeys");
+            }
             ["reset", key] => {
                 kind(key)?;
                 self.options.remove(*key);
@@ -438,6 +463,23 @@ pub(crate) fn disable_diary_locked(root: &Path) -> Result<(), String> {
     cfg.options.remove("diary");
     cfg.options.remove("diary-on-copy");
     store::save(root, &cfg, false)
+}
+
+/// Never overwrite a template or publish a stale editor selection.
+pub(crate) fn add_template(expected: &Config, key: &str, body: &str) -> Result<(), String> {
+    let dir = storage_dir()?;
+    let _lock = store::try_lock(&dir)?;
+    let mut cfg = store::load(&dir)?;
+    if &cfg != expected
+        || cfg
+            .lists
+            .get("expansions")
+            .is_some_and(|m| m.contains_key(key))
+    {
+        return Err("Настройки изменились или сокращение занято.".into());
+    }
+    cfg.apply(&["put", "expansions", key, body])?;
+    store::save(&dir, &cfg, false)
 }
 
 pub fn command(args: &[String]) -> Result<String, String> {

@@ -2,6 +2,8 @@
 //! window title, notification, log, process argument or service event.
 use super::*;
 use crate::records;
+mod templates;
+pub(in crate::editor) use templates::templates;
 
 #[link(name = "libgtk-3.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {

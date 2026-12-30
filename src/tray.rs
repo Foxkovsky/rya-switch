@@ -9,7 +9,7 @@ use crate::gtk::{
     gtk_container_set_border_width, gtk_label_new, gtk_widget_set_tooltip_text,
     gtk_widget_show_all, gtk_window_new, gtk_window_set_title,
 };
-pub use sound::{play, preview, preview_cli};
+pub use sound::{play, preview_cli};
 
 /// Only these events may leave the process via desktop notifications.
 #[derive(Clone, Copy)]
@@ -115,7 +115,7 @@ struct State {
 }
 
 impl State {
-    fn menu(self) -> [(&'static str, &'static str); 8] {
+    fn menu(self) -> [(&'static str, &'static str); 10] {
         [
             ("show", "Открыть Layout Switcher"),
             ("settings", "Настройки…"),
@@ -142,6 +142,8 @@ impl State {
             } else {
                 ("pause", "Приостановить")
             },
+            ("help", "Справка"),
+            ("profile", "О программе"),
             ("stop", "Выход"),
         ]
     }

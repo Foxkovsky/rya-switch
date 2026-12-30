@@ -40,17 +40,18 @@ function active(editor) {
 
 // Only inspect a bounded neighbourhood of the cursor. An unchanged delimiter
 // stays outside the replacement and outside the undo record.
-function word(doc, cursor, automatic) {
+function word(doc, cursor, automatic, early) {
     const point = column => new Position(cursor.line, column);
     const afterSpace = cursor.character > 0 &&
         doc.getText(new Range(point(cursor.character - 1), cursor)) === ' ';
-    if (automatic && !afterSpace) return;
+    if (automatic && afterSpace === early) return;
     const end = cursor.character - Number(afterSpace);
     if (end < 0) return;
     const left = doc.getText(new Range(point(Math.max(0, end - 129)), point(end)));
     const right = doc.getText(new Range(cursor, point(cursor.character + 129)));
     const prefix = left.match(/\S*$/u)[0];
     const suffix = right.match(/^\S*/u)[0];
+    if (early && (suffix || !/^[a-zа-я]{6,48}$/u.test(prefix) || /[aeiouyаеиоуыэюя]/u.test(prefix))) return;
     if (afterSpace && suffix) {
         if (automatic || suffix.length > 128) return;
         return new Range(cursor, point(cursor.character + suffix.length));
@@ -82,7 +83,7 @@ function activate(context) {
         const token = generation;
         const text = document.getText(range);
         return {
-            editor, range, text,
+            editor, range, text, version,
             matches: () => token === generation && active(editor) &&
                 document.version === version && selection.active.isEqual(editor.selection.active) &&
                 selection.anchor.isEqual(editor.selection.anchor) &&
@@ -108,7 +109,7 @@ function activate(context) {
         return false;
     }
 
-    async function apply(before, edit, undo) {
+    async function apply(before, edit, undo, early = false) {
         if (!edit || !edit.text || edit.text === before.text || !before.matches()) return;
         const session = await bridge('check');
         if (session?.epoch !== edit.epoch || session.source !== edit.source ||
@@ -128,22 +129,22 @@ function activate(context) {
             window.setStatusBarMessage('Layout Switcher · смена раскладки не подтверждена', 4000);
         }
         if (!undo) {
-            last = { after, epoch: edit.epoch, text: before.text, layout: edit.source,
+            last = { after, early, epoch: edit.epoch, text: before.text, layout: edit.source,
                 source: switched ? edit.layout : edit.source };
             timer = setTimeout(clear, 10000);
         }
     }
 
-    async function convert(editor, automatic) {
+    async function convert(editor, automatic, early = false) {
         if (!active(editor)) return;
         const { document, selection } = editor;
         if (automatic && !selection.isEmpty) return;
-        const range = selection.isEmpty ? word(document, selection.active, automatic) : selection;
+        const range = selection.isEmpty ? word(document, selection.active, automatic, early) : selection;
         if (!range || document.offsetAt(range.end) - document.offsetAt(range.start) > 1024) return;
         clear();
         const before = snapshot(editor, range);
-        const action = automatic ? 'auto' : selection.isEmpty ? 'word' : 'selection';
-        await apply(before, await bridge(action, { text: before.text }), false);
+        const action = early ? 'early' : automatic ? 'auto' : selection.isEmpty ? 'word' : 'selection';
+        await apply(before, await bridge(action, { text: before.text }), false, early);
     }
 
     function safely(task) {
@@ -160,12 +161,17 @@ function activate(context) {
         workspace.onDidChangeTextDocument(event => {
             const editor = window.activeTextEditor;
             if (event.document !== editor?.document || !event.contentChanges.length) return;
+            const previous = last;
             clear();
             if (!active(editor) || event.reason || event.contentChanges.length !== 1) return;
             const change = event.contentChanges[0];
-            if (change.text === ' ' && change.range.isEmpty && editor.selection.isEmpty &&
+            if (/^[ a-zа-я]$/u.test(change.text) && change.range.isEmpty && editor.selection.isEmpty &&
                 change.range.start.isEqual(editor.selection.active)) {
-                gap = { editor, version: event.document.version, cursor: change.range.start.translate(0, 1) };
+                gap = { editor, version: event.document.version, cursor: change.range.start.translate(0, 1),
+                    early: change.text !== ' ' };
+                if (!gap.early && previous?.early && previous.after.editor === editor &&
+                    previous.after.version + 1 === gap.version && previous.after.range.end.isEqual(change.range.start))
+                    gap.previous = previous;
             }
         }),
         window.onDidChangeTextEditorSelection(event => {
@@ -179,7 +185,22 @@ function activate(context) {
             if (pending?.editor === editor && pending.version === editor.document.version &&
                 event.kind === vscode.TextEditorSelectionChangeKind.Keyboard &&
                 pending.cursor.isEqual(editor.selection.active)) {
-                void safely(convert(editor, true));
+                if (pending.previous) {
+                    const after = snapshot(editor, pending.previous.after.range);
+                    if (after.text === pending.previous.after.text) {
+                        last = { ...pending.previous, after, early: false };
+                        timer = setTimeout(clear, 10000);
+                    }
+                } else if (!pending.early) void safely(convert(editor, true));
+                else {
+                    // A delimiter or another edit supersedes an unfinished word.
+                    const token = generation;
+                    timer = setTimeout(() => {
+                        if (token === generation && pending.version === editor.document.version &&
+                            pending.cursor.isEqual(editor.selection.active))
+                            void safely(convert(editor, true, true));
+                    }, 200);
+                }
             }
         }),
         commands.registerCommand('layoutSwitcher.convert', () =>
