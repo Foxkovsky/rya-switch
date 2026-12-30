@@ -62,6 +62,37 @@ def window_icon(pid):
         connection.close()
 
 
+def check_sound_layout(rgb):
+    # Mint-Y uses a solid page background between rows. Scan across the
+    # blank upper padding of each entry and its three buttons, above text.
+    width, height = rgb.size
+    pixel = rgb.load()
+    background = pixel[width - 15, height // 2]
+
+    def spans(start, stop, color_at):
+        begin = None
+        for i in range(start, stop + 1):
+            if i == stop or color_at(i) == background:
+                if begin is not None and i - begin >= 24:
+                    yield begin, i
+                begin = None
+            elif begin is None:
+                begin = i
+
+    rows = list(spans(90, height - 45, lambda y: pixel[width * 3 // 4, y]))
+    require(len(rows) == 8, "Не видны все восемь полей звуков")
+    require(len({b - a for a, b in rows}) == 1 and
+            len({b[0] - a[0] for a, b in zip(rows, rows[1:])}) == 1,
+            "Разная высота или шаг строк звуков")
+    columns = {tuple(spans(width * 2 // 5, width - 14, lambda x: pixel[x, top + 6]))
+               for top, _ in rows}
+    require(len(columns) == 1 and len(next(iter(columns))) == 4,
+            "Поля звуков или кнопки не выровнены")
+    field, *buttons = columns.pop()
+    require(len({b - a for a, b in buttons}) == 1, "Разная ширина кнопок звуков")
+    print("Звуки ·", len(rows), "строк · ширина поля", field[1] - field[0], "px")
+
+
 def capture(folder, name):
     png = folder / f"{name}-{uuid.uuid4()}.png"
     ok = desk["bus_call"]("session", "org.cinnamon.Screenshot", "/org/cinnamon/Screenshot",
@@ -75,11 +106,13 @@ def capture(folder, name):
         row = data[16 * 128:17 * 128]
         key = b"".join(row[i:i+3] for i in range(4, 124, 4))
         require(key in rgb.crop((0, 0, rgb.width, 72)).tobytes(), "В заголовке нет значка")
+        if name.startswith("sounds-"):
+            check_sound_layout(rgb)
         # Ignore the pointer, scroll bar, sidebar and transient status bar.
         return rgb.crop((rgb.width // 3, 104, rgb.width // 2, rgb.height - 65)).tobytes()
 
 
-def scroll_settings(shell, process):
+def check_tabs(shell, process, folder, suffix):
     # Run only in the nested shell created below. Confirm both the outer
     # X11 window and the focused inner Wayland client before each scroll.
     wid = sp.check_output(["xdotool", "getactivewindow"], text=True).strip()
@@ -99,6 +132,7 @@ def scroll_settings(shell, process):
         require(info and process.poll() is None and info[0] == process.pid, "Нет фокуса настроек")
         return info[1:]
 
+    start = capture(folder, "settings-" + suffix)
     x, y, width, height, _, _ = focus()
     sp.run(["xdotool", "key", "--repeat", "27", "--delay", "48", "Tab"], check=True, timeout=4)
     for dx in (35, 0):
@@ -108,6 +142,20 @@ def scroll_settings(shell, process):
     require(.31 < (px-x)/width < .43 and .22 < (py-y)/height < .8, "Указатель вне подписей")
     sp.run(["xdotool", "click", "--repeat", "2", "--delay", "65", "5"], timeout=4, check=True)
     time.sleep(.65)
+    end = capture(folder, "keys-" + suffix)
+    require(start != end, "Вкладка настроек не прокрутилась")
+
+    # The fifth navigation button is Sounds in both Mint-Y themes.
+    # Verify the pointer stays in the sidebar, away from audio controls.
+    x, y, width, height, _, _ = focus()
+    sp.run(["xdotool", "mousemove", "--window", wid, str(x + 95), str(y + 240),
+            "sleep", ".25"], check=True, timeout=3)
+    *_, px, py = focus()
+    require(abs(px - x - 95) <= 3 and abs(py - y - 240) <= 3, "Указатель вне кнопки «Звуки»")
+    sp.run(["xdotool", "click", "1"], timeout=3, check=True)
+    time.sleep(.45)
+    focus()
+    require(capture(folder, "sounds-" + suffix) != end, "Не открылась вкладка звуков")
 
 
 def exercise(binary, mode, theme, folder, shell=None):
@@ -140,11 +188,8 @@ def exercise(binary, mode, theme, folder, shell=None):
                 cli("settings")
                 time.sleep(.5)
                 config = cli("config")
-                start = capture(folder, "settings-" + suffix)
-                scroll_settings(shell, process)
-                end = capture(folder, "keys-" + suffix)
-                require(config == cli("config"), "Прокрутка изменила настройки")
-                require(start != end, "Вкладка настроек не прокрутилась")
+                check_tabs(shell, process, folder, suffix)
+                require(config == cli("config"), "Проверка вкладок изменила настройки")
             else:
                 window_icon(process.pid)
         finally:

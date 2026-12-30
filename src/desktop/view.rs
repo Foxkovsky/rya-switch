@@ -147,7 +147,7 @@ impl View {
             buttons.push((name, b));
             let scroll = gtk_scrolled_window_new(ptr::null_mut(), ptr::null_mut());
             gtk_stack_add_named(stack, scroll, c(name).as_ptr());
-            let panel = gtk_box_new(1, 13);
+            let panel = gtk_box_new(1, if name == "sounds" { 7 } else { 13 });
             gtk_container_set_border_width(panel, 22);
             gtk_container_add(scroll, panel);
             pages.insert(name, panel);
@@ -259,6 +259,7 @@ impl View {
         // Share natural widths across the two modifier columns and the
         // layout selectors, even with a larger font or a different theme.
         let choices = gtk_size_group_new(1); // GTK_SIZE_GROUP_HORIZONTAL
+        let sound_labels = gtk_size_group_new(1);
         let headers = settings_row(taps);
         mark(headers, "column-headings", true);
         label(headers, "Клавиша", "", true);
@@ -295,9 +296,15 @@ impl View {
                 } else {
                     row(pages[tab], 8)
                 };
-                let name = label(r, title, "", true);
+                // Only the path entry grows. A shared label width aligns it
+                // with all other sound rows, regardless of the GTK font.
+                let sound = key.starts_with("sound-");
+                let name = label(r, title, "", !sound);
                 gtk_label_set_line_wrap(name, 1);
                 gtk_label_set_max_width_chars(name, 28);
+                if sound {
+                    gtk_size_group_add_widget(sound_labels, name);
+                }
                 r
             };
             let event = format!("set/{key}");
@@ -370,6 +377,7 @@ impl View {
             fields.push((key, kind, w));
         }
         g_object_unref(choices);
+        g_object_unref(sound_labels);
         let widget = |key: &str| {
             fields
                 .iter()
