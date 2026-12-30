@@ -13,6 +13,7 @@ layout-switcher show
 **Проба в обычном окне.** Убедитесь, что IBus работает и доступны раскладки EN и RU. В чистом профиле системный ввод выключен.
 
 ```bash
+layout-switcher start
 layout-switcher set system-input true
 layout-switcher status
 ```
