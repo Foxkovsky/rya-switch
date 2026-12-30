@@ -1,6 +1,6 @@
 # Layout Switcher 0.5.0 · Дневник и внешние действия
 
-[Дневник № 20](https://github.com/Foxkovsky/layout-switcher/issues/20) · [Интеграции № 21](https://github.com/Foxkovsky/layout-switcher/issues/21) · [Матрица](features.md) · [Настройки](settings.md) · [Установка](install.md)
+[Дневник № 20](https://github.com/Foxkovsky/rya-switch/issues/20) · [Интеграции № 21](https://github.com/Foxkovsky/rya-switch/issues/21) · [Матрица](features.md) · [Настройки](settings.md) · [Установка](install.md)
 
 **30 декабря 2026 года · Linux Mint 27 Cinnamon · x86-64**
 
@@ -63,7 +63,7 @@
 
 ## Сборка
 
-Исходный коммит пакетов — [0ffc5e9d016c](https://github.com/Foxkovsky/layout-switcher/commit/0ffc5e9d016cd12652e00e83b8dca1058c21bc22). Две сборки в разных временных каталогах дали побайтно одинаковые файлы.
+Исходный коммит пакетов — [0ffc5e9d016c](https://github.com/Foxkovsky/rya-switch/commit/0ffc5e9d016cd12652e00e83b8dca1058c21bc22). Две сборки в разных временных каталогах дали побайтно одинаковые файлы.
 
 | Пакет | SHA-256 |
 | --- | --- |
@@ -84,4 +84,4 @@ python3 -B tools/package.py --ref 0ffc5e9d016cd12652e00e83b8dca1058c21bc22 --out
 - В [проверке прерываний](../tools/check-interruption.py) прошли 29 сценариев в X11 и ещё 29 во вложенном Wayland. [Проверка контекста GTK](../tools/check-context.py) подтвердила возврат клавиш приложению после остановки.
 - В Xed на X11 после изменения раскладки получили `привет ы` и `hello s`. Во вложенном Cinnamon слово и активный источник изменились, следующая клавиша S осталась в раскладке внешнего Xvfb. Контроль без переключателя воспроизвёл расхождение. [Нативный прогон пяти приложений](applications.md#повтор-на-041) относится к 0.4.1.
 
-Остаются [полная проверка одной финальной версии](https://github.com/Foxkovsky/layout-switcher/issues/36) и [передача владельцу](https://github.com/Foxkovsky/layout-switcher/issues/37).
+Остаются [полная проверка одной финальной версии](https://github.com/Foxkovsky/rya-switch/issues/36) и [передача владельцу](https://github.com/Foxkovsky/rya-switch/issues/37).

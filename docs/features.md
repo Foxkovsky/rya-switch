@@ -2,7 +2,7 @@
 
 [Приёмка 0.6.0](acceptance-060.md) · [Настройки и команды](settings.md) · [Журнал этапов](progress.md) · [Версии эталонов](reference.md) · [Задача № 3][i3]
 
-Карта описывает поведение **Layout Switcher 0.6.1 для Linux**. По коду строки можно найти сценарий, его источник и задачу. Статусы, результаты на конкретных стендах и общие числа приведены в [отчёте о приёмке](acceptance-060.md). В последнем столбце карты указаны границы проверки и ссылки на предыдущие испытания. Результаты прежних сборок действуют только для названных в протоколах версий.
+Карта описывает поведение **RЯ Switch 0.6.2 для Linux**. По коду строки можно найти сценарий, его источник и задачу. Статусы, результаты на конкретных стендах и общие числа приведены в [отчёте о приёмке](acceptance-060.md). В последнем столбце карты указаны границы проверки и ссылки на предыдущие испытания. Результаты прежних сборок действуют только для названных в протоколах версий.
 
 ## Где работают команды
 
@@ -162,43 +162,43 @@
 [src26]: windows-observations.md#команды-для-выделения
 [src27]: windows-observations.md#команды-для-выделения
 [src28]: windows-observations.md#команды-для-выделения
-[i3]: https://github.com/Foxkovsky/layout-switcher/issues/3
-[i5]: https://github.com/Foxkovsky/layout-switcher/issues/5
-[i6]: https://github.com/Foxkovsky/layout-switcher/issues/6
-[i7]: https://github.com/Foxkovsky/layout-switcher/issues/7
-[i8]: https://github.com/Foxkovsky/layout-switcher/issues/8
-[i9]: https://github.com/Foxkovsky/layout-switcher/issues/9
-[i10]: https://github.com/Foxkovsky/layout-switcher/issues/10
-[i11]: https://github.com/Foxkovsky/layout-switcher/issues/11
-[i12]: https://github.com/Foxkovsky/layout-switcher/issues/12
-[i13]: https://github.com/Foxkovsky/layout-switcher/issues/13
-[i14]: https://github.com/Foxkovsky/layout-switcher/issues/14
-[i15]: https://github.com/Foxkovsky/layout-switcher/issues/15
-[i16]: https://github.com/Foxkovsky/layout-switcher/issues/16
-[i17]: https://github.com/Foxkovsky/layout-switcher/issues/17
-[i18]: https://github.com/Foxkovsky/layout-switcher/issues/18
-[i19]: https://github.com/Foxkovsky/layout-switcher/issues/19
-[i20]: https://github.com/Foxkovsky/layout-switcher/issues/20
-[i21]: https://github.com/Foxkovsky/layout-switcher/issues/21
-[i22]: https://github.com/Foxkovsky/layout-switcher/issues/22
-[i23]: https://github.com/Foxkovsky/layout-switcher/issues/23
-[i24]: https://github.com/Foxkovsky/layout-switcher/issues/24
-[i25]: https://github.com/Foxkovsky/layout-switcher/issues/25
-[i26]: https://github.com/Foxkovsky/layout-switcher/issues/26
-[i27]: https://github.com/Foxkovsky/layout-switcher/issues/27
-[i28]: https://github.com/Foxkovsky/layout-switcher/issues/28
-[i29]: https://github.com/Foxkovsky/layout-switcher/issues/29
-[i30]: https://github.com/Foxkovsky/layout-switcher/issues/30
-[i31]: https://github.com/Foxkovsky/layout-switcher/issues/31
-[i32]: https://github.com/Foxkovsky/layout-switcher/issues/32
-[i33]: https://github.com/Foxkovsky/layout-switcher/issues/33
-[i34]: https://github.com/Foxkovsky/layout-switcher/issues/34
-[i35]: https://github.com/Foxkovsky/layout-switcher/issues/35
-[i38]: https://github.com/Foxkovsky/layout-switcher/issues/38
-[i39]: https://github.com/Foxkovsky/layout-switcher/issues/39
-[i40]: https://github.com/Foxkovsky/layout-switcher/issues/40
-[i41]: https://github.com/Foxkovsky/layout-switcher/issues/41
-[i42]: https://github.com/Foxkovsky/layout-switcher/issues/42
-[i43]: https://github.com/Foxkovsky/layout-switcher/issues/43
-[i44]: https://github.com/Foxkovsky/layout-switcher/issues/44
-[i45]: https://github.com/Foxkovsky/layout-switcher/issues/45
+[i3]: https://github.com/Foxkovsky/rya-switch/issues/3
+[i5]: https://github.com/Foxkovsky/rya-switch/issues/5
+[i6]: https://github.com/Foxkovsky/rya-switch/issues/6
+[i7]: https://github.com/Foxkovsky/rya-switch/issues/7
+[i8]: https://github.com/Foxkovsky/rya-switch/issues/8
+[i9]: https://github.com/Foxkovsky/rya-switch/issues/9
+[i10]: https://github.com/Foxkovsky/rya-switch/issues/10
+[i11]: https://github.com/Foxkovsky/rya-switch/issues/11
+[i12]: https://github.com/Foxkovsky/rya-switch/issues/12
+[i13]: https://github.com/Foxkovsky/rya-switch/issues/13
+[i14]: https://github.com/Foxkovsky/rya-switch/issues/14
+[i15]: https://github.com/Foxkovsky/rya-switch/issues/15
+[i16]: https://github.com/Foxkovsky/rya-switch/issues/16
+[i17]: https://github.com/Foxkovsky/rya-switch/issues/17
+[i18]: https://github.com/Foxkovsky/rya-switch/issues/18
+[i19]: https://github.com/Foxkovsky/rya-switch/issues/19
+[i20]: https://github.com/Foxkovsky/rya-switch/issues/20
+[i21]: https://github.com/Foxkovsky/rya-switch/issues/21
+[i22]: https://github.com/Foxkovsky/rya-switch/issues/22
+[i23]: https://github.com/Foxkovsky/rya-switch/issues/23
+[i24]: https://github.com/Foxkovsky/rya-switch/issues/24
+[i25]: https://github.com/Foxkovsky/rya-switch/issues/25
+[i26]: https://github.com/Foxkovsky/rya-switch/issues/26
+[i27]: https://github.com/Foxkovsky/rya-switch/issues/27
+[i28]: https://github.com/Foxkovsky/rya-switch/issues/28
+[i29]: https://github.com/Foxkovsky/rya-switch/issues/29
+[i30]: https://github.com/Foxkovsky/rya-switch/issues/30
+[i31]: https://github.com/Foxkovsky/rya-switch/issues/31
+[i32]: https://github.com/Foxkovsky/rya-switch/issues/32
+[i33]: https://github.com/Foxkovsky/rya-switch/issues/33
+[i34]: https://github.com/Foxkovsky/rya-switch/issues/34
+[i35]: https://github.com/Foxkovsky/rya-switch/issues/35
+[i38]: https://github.com/Foxkovsky/rya-switch/issues/38
+[i39]: https://github.com/Foxkovsky/rya-switch/issues/39
+[i40]: https://github.com/Foxkovsky/rya-switch/issues/40
+[i41]: https://github.com/Foxkovsky/rya-switch/issues/41
+[i42]: https://github.com/Foxkovsky/rya-switch/issues/42
+[i43]: https://github.com/Foxkovsky/rya-switch/issues/43
+[i44]: https://github.com/Foxkovsky/rya-switch/issues/44
+[i45]: https://github.com/Foxkovsky/rya-switch/issues/45

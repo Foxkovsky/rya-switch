@@ -1,6 +1,6 @@
 # Как работает Punto Switcher в Блокноте Windows
 
-[Эталон и контрольная сумма](reference.md) · [Справка о конвертации](https://yandex.ru/support2/punto-win/ru/features/conversion) · [Задача № 2](https://github.com/Foxkovsky/layout-switcher/issues/2)
+[Эталон и контрольная сумма](reference.md) · [Справка о конвертации](https://yandex.ru/support2/punto-win/ru/features/conversion) · [Задача № 2](https://github.com/Foxkovsky/rya-switch/issues/2)
 
 29 декабря 2026 года проверили **4.5.0.583** в отдельной временной ВМ KVM с Windows 10 Pro 22H2 x64. Для ВМ создали отдельный диск. Сетевой адаптер, общие папки и обмен буфером с хостом отсутствовали. Установщик перенесли с носителя только для чтения в двоичном режиме. В запросе Windows издатель указан как YANDEX LLC. Дополнительные предложения установщика отключили.
 

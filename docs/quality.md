@@ -1,9 +1,9 @@
 # Как измерять качество переключения RU ↔ EN
 
 Версия методики и данных **1.0**. Пороги зафиксированы до настройки распознавания
-в рамках [задачи № 4](https://github.com/Foxkovsky/layout-switcher/issues/4).
+в рамках [задачи № 4](https://github.com/Foxkovsky/rya-switch/issues/4).
 Результаты установленного приложения появятся в
-[задаче № 34](https://github.com/Foxkovsky/layout-switcher/issues/34).
+[задаче № 34](https://github.com/Foxkovsky/rya-switch/issues/34).
 Здесь приведены условия испытания и проверка самого расчёта.
 
 ## Пороги приёмки

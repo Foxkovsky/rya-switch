@@ -1,6 +1,6 @@
 # Ввод в Xed под нагрузкой и после остановки
 
-[Задача № 32](https://github.com/Foxkovsky/layout-switcher/issues/32) · [Сценарий](../tools/check-load.py)
+[Задача № 32](https://github.com/Foxkovsky/rya-switch/issues/32) · [Сценарий](../tools/check-load.py)
 
 ## Условия до прогона
 
@@ -124,7 +124,7 @@ python3 -B tools/check-load.py "$PACKAGE/layout-switcher" --install
 
 ## Проверка выпуска 0.2.1
 
-В рамках [задачи № 36](https://github.com/Foxkovsky/layout-switcher/issues/36) повторили проверку нагрузки на установленном пакете из коммита `4b7d12097d33c5fbc408a383545371fc1767a526`. На том же стенде сохранили частоты, длительность и способ замера. Взяли прежние результаты обычного Xed для сравнения.
+В рамках [задачи № 36](https://github.com/Foxkovsky/rya-switch/issues/36) повторили проверку нагрузки на установленном пакете из коммита `4b7d12097d33c5fbc408a383545371fc1767a526`. На том же стенде сохранили частоты, длительность и способ замера. Взяли прежние результаты обычного Xed для сравнения.
 
 ```bash
 python3 -B tools/check-load.py "$PACKAGE/layout-switcher" --case active --install

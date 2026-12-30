@@ -2,7 +2,7 @@
 
 > Здесь сохранены результаты ранних версий. Для версии 0.4.0 с отдельными подключениями см. [проверки приложений в X11 и Wayland](applications.md).
 
-[Установка](install.md) · [X11 № 28](https://github.com/Foxkovsky/layout-switcher/issues/28) · [Wayland № 29](https://github.com/Foxkovsky/layout-switcher/issues/29) · [Управление № 30](https://github.com/Foxkovsky/layout-switcher/issues/30)
+[Установка](install.md) · [X11 № 28](https://github.com/Foxkovsky/rya-switch/issues/28) · [Wayland № 29](https://github.com/Foxkovsky/rya-switch/issues/29) · [Управление № 30](https://github.com/Foxkovsky/rya-switch/issues/30)
 
 **29 декабря 2026 года · Linux Mint 27 Cinnamon · x86-64.** В Xed работают оба направления исправления. В Firefox, Writer, VS Code и Velocitty переключатель не исправил ввод даже при запуске через `layout-switcher run`. Модуль подключается к доступному для редактирования `GtkTextView` в процессе GTK 3. Само наличие GTK в программе поддержки её текстового поля не гарантирует.
 
@@ -10,8 +10,8 @@
 
 | Тестовый архив | SHA-256 |
 | --- | --- |
-| [`layout-switcher-0.2.1-4b7d12097d33-linux-x86_64.tar.gz`](https://github.com/Foxkovsky/layout-switcher/commit/4b7d12097d33c5fbc408a383545371fc1767a526) | `b39abd62a8f90bbe1510ccae8b12936628bd36ce25f3115b29e20e06c3f2aadc` |
-| [`layout-switcher-0.2.0-ec920b8e4342-linux-x86_64.tar.gz`](https://github.com/Foxkovsky/layout-switcher/commit/ec920b8e4342aa053fcd31ce0e765e57f599d106) | `fd5e451d46c86091fb4a5f55bdc47134074a060a485073c03b4c323e428de006` |
+| [`layout-switcher-0.2.1-4b7d12097d33-linux-x86_64.tar.gz`](https://github.com/Foxkovsky/rya-switch/commit/4b7d12097d33c5fbc408a383545371fc1767a526) | `b39abd62a8f90bbe1510ccae8b12936628bd36ce25f3115b29e20e06c3f2aadc` |
+| [`layout-switcher-0.2.0-ec920b8e4342-linux-x86_64.tar.gz`](https://github.com/Foxkovsky/rya-switch/commit/ec920b8e4342aa053fcd31ce0e765e57f599d106) | `fd5e451d46c86091fb4a5f55bdc47134074a060a485073c03b4c323e428de006` |
 
 > **Дополнение для 0.2.2.** В [отдельной ВМ с нативным Cinnamon](stage-03.md) Xed сохранил `привет мир` и `hello world`. Ниже приведены прежние результаты XTest во вложенном сеансе. Для остальных четырёх приложений новых результатов ввода нет.
 
@@ -85,6 +85,6 @@ python3 -B tools/check-apps.py "$pkg"
 python3 -B tools/check-apps.py "$pkg" --cinnamon
 ```
 
-[Проверка установки](../tools/check-install.py) открывает пункт меню на первом запуске, после обновления и после повторной чистой установки. На Cinnamon Wayland проверено обновление с [9914b096ab9b](https://github.com/Foxkovsky/layout-switcher/commit/9914b096ab9b533b5e5eaeea469bd26cbbdc021e) через `--previous`. Панель в этой проверке отсутствует. Успех открытия определяется по статусу установленного процесса и его PID. Для Wayland проверяется отсутствие доступа процесса к X11.
+[Проверка установки](../tools/check-install.py) открывает пункт меню на первом запуске, после обновления и после повторной чистой установки. На Cinnamon Wayland проверено обновление с [9914b096ab9b](https://github.com/Foxkovsky/rya-switch/commit/9914b096ab9b533b5e5eaeea469bd26cbbdc021e) через `--previous`. Панель в этой проверке отсутствует. Успех открытия определяется по статусу установленного процесса и его PID. Для Wayland проверяется отсутствие доступа процесса к X11.
 
 [Проверка приложений](../tools/check-apps.py) запускает их последовательно, каждый раз на новом скрытом столе с отдельными HOME, XDG и D-Bus. Для отдельной программы укажите `--app xed`, `--app firefox`, `--app writer`, `--app code` или `--app velocitty`. Успешный прогон означает соответствие описанной матрице, включая программы без поддержки. Для проверки меню трея и входа XDG повторите шаги раздела выше в изолированном профиле. Укажите для dex только каталог автозапуска тестового профиля через `--autostart --search-paths "$XDG_CONFIG_HOME/autostart"`.

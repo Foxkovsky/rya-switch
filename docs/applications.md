@@ -1,6 +1,6 @@
 # Пять приложений в X11 и Wayland
 
-[Установка](install.md) · [Руководство](guide.md) · [X11 № 28](https://github.com/Foxkovsky/layout-switcher/issues/28) · [Wayland № 29](https://github.com/Foxkovsky/layout-switcher/issues/29)
+[Установка](install.md) · [Руководство](guide.md) · [X11 № 28](https://github.com/Foxkovsky/rya-switch/issues/28) · [Wayland № 29](https://github.com/Foxkovsky/rya-switch/issues/29)
 
 **30 декабря 2026 года · Linux Mint 27 · x86-64 · 0.4.0** · [Повтор на 0.4.1](#повтор-на-041)
 
@@ -68,7 +68,7 @@ python3 -B tools/check-native.py "$bundle" --kernel "$kernel" \
 
 ## Пакеты
 
-[Коммит сборки](https://github.com/Foxkovsky/layout-switcher/commit/977e8589f1b5e7d5c8e66550774d645ab1b73c20) · [Сценарий упаковки](../tools/package.py) · [Установщик](../packaging/install.py)
+[Коммит сборки](https://github.com/Foxkovsky/rya-switch/commit/977e8589f1b5e7d5c8e66550774d645ab1b73c20) · [Сценарий упаковки](../tools/package.py) · [Установщик](../packaging/install.py)
 
 | Формат | SHA-256 |
 | --- | --- |
@@ -79,7 +79,7 @@ python3 -B tools/check-native.py "$bundle" --kernel "$kernel" \
 
 ## Повтор на 0.4.1
 
-В [сборке 51f4871](https://github.com/Foxkovsky/layout-switcher/commit/51f48711b14447edc8bea8cd2ab6ed99c250deb2) исправлено [открытие поиска через Super+S в Xed](reference-checks.md#исправление-поиска-в-041). После исправления повторили `check-apps.py --integrated` с обоими вариантами сеанса и `check-native.py` с пятью отдельными загрузками. Версии программ, раскладки и способы подключения совпадают с [таблицей выше](#ввод-и-раскладка).
+В [сборке 51f4871](https://github.com/Foxkovsky/rya-switch/commit/51f48711b14447edc8bea8cd2ab6ed99c250deb2) исправлено [открытие поиска через Super+S в Xed](reference-checks.md#исправление-поиска-в-041). После исправления повторили `check-apps.py --integrated` с обоими вариантами сеанса и `check-native.py` с пятью отдельными загрузками. Версии программ, раскладки и способы подключения совпадают с [таблицей выше](#ввод-и-раскладка).
 
 | Стенд | Xed · Firefox · Writer · VS Code · Velocitty | Следующая S после переходов на RU и EN |
 | --- | --- | --- |

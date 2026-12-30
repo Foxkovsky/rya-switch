@@ -1,13 +1,15 @@
-# Значок Layout Switcher
+# Значок RЯ Switch
 
 [Главная](../README.md) · [Установка](install.md) · [Исходный SVG](../assets/icons/hicolor/scalable/apps/layout-switcher.svg)
 
-Приложение использует одно имя `layout-switcher` для пункта меню, значков темы hicolor, класса окна X11 и идентификатора Wayland. В заголовке окна логотип занимает 32 пикселя, в разделе «Профиль» — 48. Для запуска из исходников и из распакованного архива PNG встроены в программу.
+В меню и заголовке окна отображается **RЯ Switch**. Для файла меню, значков hicolor, класса окна X11 и идентификатора Wayland сохранено техническое имя `layout-switcher`. В заголовке окна логотип занимает 32 пикселя, в разделе «Профиль» — 48. Для запуска из исходников и из распакованного архива PNG встроены в программу.
 
 | Mint-Y · EN | Mint-Y-Dark · RU |
 | --- | --- |
-| ![Светлая тема](screenshots/brand-overview-light.png) | ![Тёмная тема](screenshots/brand-overview-dark.png) |
-| [Настройки](screenshots/brand-settings-light.png) · [Профиль](screenshots/brand-profile-light.png) · [Панель](screenshots/brand-panel-light.png) | [Настройки](screenshots/brand-settings-dark.png) · [Профиль](screenshots/brand-profile-dark.png) · [Панель](screenshots/brand-panel-dark.png) |
+| ![Светлая тема](screenshots/rya-overview-light.png) | ![Тёмная тема](screenshots/rya-overview-dark.png) |
+| [Настройки](screenshots/rya-settings-light.png) · [Профиль](screenshots/brand-profile-light.png) · [Панель](screenshots/brand-panel-light.png) | [Настройки](screenshots/rya-settings-dark.png) · [Профиль](screenshots/brand-profile-dark.png) · [Панель](screenshots/brand-panel-dark.png) |
+
+Снимки профиля, панели и системного меню ниже сделаны до переименования. Композиция значка и обозначения состояний сохранились.
 
 ## Как читать трей
 

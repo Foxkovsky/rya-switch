@@ -1,6 +1,6 @@
 # Ввод в Xed на X11 и Cinnamon Wayland
 
-[Задача № 13](https://github.com/Foxkovsky/layout-switcher/issues/13) · [Задача № 15](https://github.com/Foxkovsky/layout-switcher/issues/15) · [Установка](install.md) · [Руководство](guide.md)
+[Задача № 13](https://github.com/Foxkovsky/rya-switch/issues/13) · [Задача № 15](https://github.com/Foxkovsky/rya-switch/issues/15) · [Установка](install.md) · [Руководство](guide.md)
 
 **29 декабря 2026 года · Layout Switcher 0.2.2 · Linux Mint 27, x86-64.** В Xed 3.9.5 после исправления первого слова второе набирается в нужной раскладке. Это подтверждено и на X11, и на отдельном сервере Cinnamon Wayland. Для подключения модуля нужен запуск через `layout-switcher run -- xed --standalone`.
 
@@ -62,7 +62,7 @@
 
 ## Сборка и повтор
 
-Исходники [331c85b](https://github.com/Foxkovsky/layout-switcher/commit/331c85bd79d6f9345c88dcecc3207e4d26523e4a), Rust 1.99.1, [сценарии 3b23c7c](https://github.com/Foxkovsky/layout-switcher/tree/3b23c7cb16343f533974f7af8b7ff83a341b9e44/tools). При двух сборках из одного коммита файлы совпали побайтно.
+Исходники [331c85b](https://github.com/Foxkovsky/rya-switch/commit/331c85bd79d6f9345c88dcecc3207e4d26523e4a), Rust 1.99.1, [сценарии 3b23c7c](https://github.com/Foxkovsky/rya-switch/tree/3b23c7cb16343f533974f7af8b7ff83a341b9e44/tools). При двух сборках из одного коммита файлы совпали побайтно.
 
 | Файл | SHA-256 |
 | --- | --- |
@@ -97,4 +97,4 @@ python3 -B tools/check-native.py "$bundle" --kernel "/путь/к/vmlinuz-$(unam
 
 Прошли 50 тестов Rust, Clippy с запретом предупреждений, rustfmt, 13 тестов расчёта качества, проверка набора разработки, 38 параметров и шести списков. Отдельно проверены потеря X-сервера, привязка Bash и сохранность форматов при переносе из Writer. [Независимая выборка](quality-2.md) относится к версии 0.2.1. Для 0.2.2 новая оценка качества на закрытой выборке не проводилась.
 
-Поддержка других типов полей остаётся в [№ 28](https://github.com/Foxkovsky/layout-switcher/issues/28) и [№ 29](https://github.com/Foxkovsky/layout-switcher/issues/29). Выбор пары и память приложений относятся к [№ 38](https://github.com/Foxkovsky/layout-switcher/issues/38).
+Поддержка других типов полей остаётся в [№ 28](https://github.com/Foxkovsky/rya-switch/issues/28) и [№ 29](https://github.com/Foxkovsky/rya-switch/issues/29). Выбор пары и память приложений относятся к [№ 38](https://github.com/Foxkovsky/rya-switch/issues/38).

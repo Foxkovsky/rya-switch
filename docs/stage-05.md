@@ -1,8 +1,8 @@
 # Этап 05 · Окно, трей и управление из терминала
 
-[Задачи этапа](https://github.com/Foxkovsky/layout-switcher/milestone/5) · [Все настройки и команды](settings.md) · [Матрица функций](features.md) · [История разработки](progress.md)
+[Задачи этапа](https://github.com/Foxkovsky/rya-switch/milestone/5) · [Все настройки и команды](settings.md) · [Матрица функций](features.md) · [История разработки](progress.md)
 
-**29 декабря 2026 года · Layout Switcher 0.1.0 · Linux Mint 27, x86-64.** Исходный код приложения — [ecd01bb](https://github.com/Foxkovsky/layout-switcher/commit/ecd01bba4ed086b07f683db2c995514acd6af033). Проверялись локальная сборка, временные профили и вымышленные строки. Участники сеанса используют один процесс на пользователя и каталог настроек. Сеанс рабочего стола и доступ к поддерживаемому редактору проверяются раздельно.
+**29 декабря 2026 года · Layout Switcher 0.1.0 · Linux Mint 27, x86-64.** Исходный код приложения — [ecd01bb](https://github.com/Foxkovsky/rya-switch/commit/ecd01bba4ed086b07f683db2c995514acd6af033). Проверялись локальная сборка, временные профили и вымышленные строки. Участники сеанса используют один процесс на пользователя и каталог настроек. Сеанс рабочего стола и доступ к поддерживаемому редактору проверяются раздельно.
 
 | Сценарий | Результат | Задачи |
 | --- | --- | --- |
@@ -107,7 +107,7 @@ python3 -B tools/check-editor.py "$PWD/target/release/layout-switcher" --cinnamo
 
 Режим `--cinnamon` дополнительно требует Cinnamon, gsettings, dbus-daemon и busctl. Он запускает вложенный Cinnamon с отдельными шинами D-Bus и временными настройками. Перед изменениями проверяется, что обе шины принадлежат тестовым процессам. В Xed после `ghbdtn` и пробела получено `привет `, а Cinnamon сообщил `ru`. Для обратной проверки в редакторе зафиксировано `привет руддщ` до пробела, затем `привет hello ` и источник `us`.
 
-**Граница проверки.** Во вложенном Cinnamon коды клавиш XTest зависят и от группы внешнего Xvfb. Для второго слова сценарий явно задаёт во внешнем Xvfb группу RU. Сам Cinnamon получает команды переключения от приложения. Текст и источник в обоих направлениях подтверждены. Язык следующей физической клавиши в самостоятельном сеансе нужно проверить в [#29](https://github.com/Foxkovsky/layout-switcher/issues/29).
+**Граница проверки.** Во вложенном Cinnamon коды клавиш XTest зависят и от группы внешнего Xvfb. Для второго слова сценарий явно задаёт во внешнем Xvfb группу RU. Сам Cinnamon получает команды переключения от приложения. Текст и источник в обоих направлениях подтверждены. Язык следующей физической клавиши в самостоятельном сеансе нужно проверить в [#29](https://github.com/Foxkovsky/rya-switch/issues/29).
 
 ### Что исправлено при проверке
 
@@ -115,11 +115,11 @@ python3 -B tools/check-editor.py "$PWD/target/release/layout-switcher" --cinnamo
 - В первой конфигурации тестового сеанса не хватало загрузчиков glycin. GTK аварийно завершался. После подключения системных ресурсов четыре входа повторены успешно.
 - Изолированная служба уведомлений не принимала вызов через `notify-send`. Теперь приложение обращается к ней асинхронно через GIO. Содержимое сообщений ограничено четырьмя фиксированными вариантами.
 
-[22]: https://github.com/Foxkovsky/layout-switcher/issues/22
-[23]: https://github.com/Foxkovsky/layout-switcher/issues/23
-[24]: https://github.com/Foxkovsky/layout-switcher/issues/24
-[25]: https://github.com/Foxkovsky/layout-switcher/issues/25
-[26]: https://github.com/Foxkovsky/layout-switcher/issues/26
-[41]: https://github.com/Foxkovsky/layout-switcher/issues/41
-[43]: https://github.com/Foxkovsky/layout-switcher/issues/43
-[44]: https://github.com/Foxkovsky/layout-switcher/issues/44
+[22]: https://github.com/Foxkovsky/rya-switch/issues/22
+[23]: https://github.com/Foxkovsky/rya-switch/issues/23
+[24]: https://github.com/Foxkovsky/rya-switch/issues/24
+[25]: https://github.com/Foxkovsky/rya-switch/issues/25
+[26]: https://github.com/Foxkovsky/rya-switch/issues/26
+[41]: https://github.com/Foxkovsky/rya-switch/issues/41
+[43]: https://github.com/Foxkovsky/rya-switch/issues/43
+[44]: https://github.com/Foxkovsky/rya-switch/issues/44

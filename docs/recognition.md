@@ -1,6 +1,6 @@
 # Распознавание ошибки раскладки
 
-Правила **hunspell-pair-2** для [задачи № 9](https://github.com/Foxkovsky/layout-switcher/issues/9).
+Правила **hunspell-pair-2** для [задачи № 9](https://github.com/Foxkovsky/rya-switch/issues/9).
 Начиная с 0.2.0 редактор, поле проверки и CLI вызывают одну функцию
 [`preview`](../src/actions/preview.rs). Решение содержит текст и раскладку
 следующего ввода. При отказе от замены обе части остаются исходными.
@@ -97,6 +97,6 @@ python3 -B tools/check-recognition.py "${CARGO_TARGET_DIR:-target}/debug/layout-
 | EN → RU | 0/64 | 32/32 | 32/32 |
 | RU → EN | 0/64 | 29/29 | 29/32 |
 
-Здесь измерены решения CLI. Для [приёмки № 34](https://github.com/Foxkovsky/layout-switcher/issues/34)
+Здесь измерены решения CLI. Для [приёмки № 34](https://github.com/Foxkovsky/rya-switch/issues/34)
 требуется отдельный прогон установленной версии с физическими клавишами
 по [методике](quality.md). После первого испытания для повторной приёмки нужна независимая выборка.
