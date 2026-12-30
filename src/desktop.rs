@@ -144,14 +144,22 @@ impl Desktop {
                         self.summary()
                     }
                 }
-                _ if cmd.starts_with("find ") && !self.paused => {
+                _ if cmd.starts_with("find ") && !self.paused && !self.quitting => {
                     let q = &cmd[5..];
-                    if !q.chars().any(char::is_control) && q.len() <= 4096 {
-                        write(self.view.query, q);
-                        self.view.show("search");
-                        gtk_editable_set_position(self.view.query, -1);
+                    if q.len() > 4096 || q.chars().any(char::is_control) {
+                        "Недопустимый запрос".to_owned()
+                    } else {
+                        // The caller waits for EOF. A cold GTK window can take
+                        // longer to map than the editor's 90 ms IPC budget.
+                        let accepted = client.write_all(b"ok").is_ok();
+                        drop(client);
+                        if accepted {
+                            write(self.view.query, q);
+                            self.view.show("search");
+                            gtk_editable_set_position(self.view.query, -1);
+                        }
+                        continue;
                     }
-                    "ok".to_string()
                 }
                 _ if crate::cinnamon::activation_event(&cmd) => continue,
                 _ if cmd.starts_with("event ") => {

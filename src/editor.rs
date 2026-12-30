@@ -348,6 +348,9 @@ unsafe fn find(view: P, cfg: &Config, prefix: Option<char>, manual: bool) -> boo
     {
         return false;
     }
+    // An active, explicitly bound search chord owns the keystroke. Returning
+    // false can insert its letter over the selection (e.g. Super+S in Xed).
+    // Automatic search must still propagate input on failure.
     let mut query = String::new();
     if let Some(ch) = prefix {
         query.push(ch)
@@ -356,13 +359,14 @@ unsafe fn find(view: P, cfg: &Config, prefix: Option<char>, manual: bool) -> boo
         let (mut a, mut z) = (Iter::default(), Iter::default());
         if gtk_text_buffer_get_selection_bounds(buf, &mut a, &mut z) != 0 {
             let Some(s) = selected_text(buf, &a, &z) else {
-                return false;
+                return manual;
             };
             query = s;
         }
     }
-    !query.chars().any(char::is_control)
-        && ipc::send(&format!("find {query}")).is_ok_and(|s| s == "ok")
+    let accepted = !query.chars().any(char::is_control)
+        && ipc::send(&format!("find {query}")).is_ok_and(|s| s == "ok");
+    manual || accepted
 }
 unsafe extern "C" fn mouse(view: P, event: P, data: P) -> i32 {
     layout::cancel_tap();

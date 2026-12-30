@@ -28,7 +28,7 @@ def press(pid, *keys):
         time.sleep(.09)
 
 
-def test(workspace, binary):
+def test(workspace, binary, super_s):
     runtime = desk["ensure_desktop"](workspace)
     root = Path.cwd()
     stub = root / "xdg-open"
@@ -36,7 +36,8 @@ def test(workspace, binary):
     stub.chmod(0o700)
     receiver = root / "received"
     doc = root / "sample.txt"
-    doc.write_text("before тест & 1 after")
+    original = "before тест & 1 after\nlast line"
+    doc.write_text(original)
     os.environ.update(GDK_BACKEND="x11", NO_AT_BRIDGE="1", GIO_USE_VFS="local",
                       TEST_RECEIVER=str(receiver), PATH=f"{root}:/usr/bin:/bin",
                       XDG_SESSION_TYPE="x11", GTK_IM_MODULE="simple", PULSE_SERVER=f"unix:{runtime}/none")
@@ -50,7 +51,9 @@ def test(workspace, binary):
 
     with desk["private_bus"](runtime, "session"), desk["private_bus"](runtime, "system"):
         require(cli("status") == "Остановлен", "Нужен отдельный профиль")
-        cli("put", "hotkeys", "search", "<Control><Alt><Shift>j")
+        binding, combination = ("<Super>s", "Super_L+s") if super_s else (
+            "<Control><Alt><Shift>j", "ctrl+alt+shift+j")
+        cli("put", "hotkeys", "search", binding)
         cli("set", "search-engine", "wikipedia-ru")
         cli("set", "notifications", "false")
         observer = root / "focus.so"
@@ -88,7 +91,7 @@ def test(workspace, binary):
                     press(editor.pid, "ctrl+Home", "End", "x", "BackSpace", "ctrl+Home")
                     press(editor.pid, *(["Right"] * 7), *(["Shift+Right"] * 8))
                     require(not receiver.exists(), "Передача до открытия окна")
-                    press(editor.pid, "ctrl+alt+shift+j")
+                    press(editor.pid, combination)
                     wait(lambda: active(service), "Поиск")
                     time.sleep(.4)
                     require(not receiver.exists(), "Передача без подтверждения")
@@ -97,8 +100,23 @@ def test(workspace, binary):
                     require(not receiver.exists(), "Передача при очистке")
                     press(service, "alt+F4")
                     wait(lambda: active(editor.pid), "Возврат к Xed")
+                    # Check the whole document, including the text outside the selection.
+                    # Xed may append one final newline when saving a new file.
+                    def check_document():
+                        press(editor.pid, "ctrl+s")
+                        wait(lambda: doc.read_text().endswith("\n"), "Сохранение документа в Xed")
+                        saved = doc.read_text().removesuffix("\n")
+                        require(saved == original, f"После {binding} изменился тестовый документ — {saved!r}")
+
+                    check_document()
+                    # A multiline selection is not a valid single-line query.
+                    # The bound chord must not replace it with a printable key.
+                    press(editor.pid, "ctrl+a", combination)
+                    time.sleep(.3)
+                    require(active(editor.pid) and not receiver.exists(), "Поиск многострочного фрагмента")
+                    check_document()
                     press(editor.pid, "ctrl+Home", *(["Right"] * 7), *(["Shift+Right"] * 8))
-                    press(editor.pid, "ctrl+alt+shift+j")
+                    press(editor.pid, combination)
                     wait(lambda: active(service), "Поиск повторно")
                     time.sleep(.3)
                     activate("Искать в браузере")
@@ -111,17 +129,20 @@ def test(workspace, binary):
                 tracer.wait(timeout=6)
         attempts = re.findall(r"sa_family=AF_INET6?\b", trace.read_text())
         require(not attempts, "Обнаружена попытка сетевого подключения переключателя")
-        print("Xed → выбор фрагмента → очистка → повтор и подтверждение. Получен один точный URL.")
+        print(f"Xed · {binding} · очистка, отказ для двух строк, повтор и подтверждение. "
+              "Документ сохранён без изменений. Получен один точный URL.")
         print("Подменённый xdg-open. В процессе переключателя и его потомках 0 вызовов connect к IP.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--super-s", action="store_true", help="Проверить Super+S в изолированном X11")
     parser.add_argument("--workspace", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.workspace:
-        test(args.workspace, args.binary.resolve(strict=True))
+        test(args.workspace, args.binary.resolve(strict=True), args.super_s)
     else:
         with tempfile.TemporaryDirectory(prefix="layout-receiver-") as tmp:
-            desk["isolated"](Path(tmp), args.binary.resolve(strict=True), False, script=__file__)
+            desk["isolated"](Path(tmp), args.binary.resolve(strict=True), False, script=__file__,
+                             extra=["--super-s"] if args.super_s else [])
