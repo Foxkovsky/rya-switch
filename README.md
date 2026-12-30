@@ -10,7 +10,7 @@
 
 # RЯ Switch · RU ↔ EN
 
-**RЯ Switch** — переключатель раскладки RU ↔ EN для Linux на Rust. В нативном окне можно проверить слово и настроить правила. Трей и терминал управляют тем же экземпляром программы.
+**RЯ Switch** исправляет слова, набранные в неверной раскладке RU ↔ EN. В Linux доступны окно настроек, трей и управление из терминала. Для Windows и macOS есть [экспериментальные версии](#версии-для-разных-систем).
 
 [Установка](docs/install.md) · [Руководство](docs/guide.md) · [Настройки и команды](docs/settings.md) · [Испытания](docs/applications.md) · [Проверенные системы](docs/environments.md) · [Матрица функций](docs/features.md) · [Журнал](docs/progress.md) · [Этапы](https://github.com/Foxkovsky/rya-switch/milestones)
 
@@ -34,7 +34,7 @@
 | Система | Что доступно | Где взять |
 | --- | --- | --- |
 | Linux x86-64 | Релиз 0.6.5 с автопереключением через IBus | [Скачать .deb или .tar.gz и SHA-256](https://github.com/Foxkovsky/rya-switch/releases/latest) |
-| Windows x86-64 | Прототип с ручным исправлением в своём окне. Проверен на Windows 10 Home | [Сборка и тесты](docs/ports.md#windows-x86-64) |
+| Windows x86-64 | Автопереключение в Edit и RichEdit. Отдельный экспериментальный режим для Chromium и Electron | [Сборка и результаты Windows 10](docs/ports.md#windows-x86-64) |
 | macOS 13+ | Экспериментальное окно SwiftUI для ручного исправления | [Сборка на Mac](docs/ports.md#macos-13-и-новее) |
 
 ## Быстрый старт
