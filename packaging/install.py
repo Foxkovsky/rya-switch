@@ -16,7 +16,11 @@ import time
 NAME = "layout-switcher"
 DESKTOP = NAME + ".desktop"
 MANIFEST = "build.json"
-FILES = (NAME, "liblayout_switcher.so", DESKTOP, "install.py", "install.md")
+BASE = (NAME, "liblayout_switcher.so", DESKTOP, "install.py", "install.md")
+ASSETS = ("integrations/code/package.json", "integrations/code/extension.js",
+          "integrations/terminal.bash", "integrations/writer.py", "integrations/firefox/manifest.json",
+          "integrations/firefox/background.js", "integrations/firefox/field.js")
+FILES = BASE + ASSETS
 PACKAGE = Path(__file__).resolve().parent
 
 
@@ -33,11 +37,19 @@ def regular(path):
 def verify(folder):
     regular(folder / MANIFEST)
     info = json.loads((folder / MANIFEST).read_bytes())
-    require(info["package"] == NAME and info["format"] == 1
+    require(info["package"] == NAME and info["format"] in (1, 2)
             and info["target"] == "x86_64-unknown-linux-gnu"
             and re.fullmatch("[a-f0-9]{40,64}", info["commit"]),
             "Неизвестный формат пакета")
-    for name in FILES:
+    files = BASE if info["format"] == 1 else FILES
+    require(set(info["sha256"]) == set(files), "Неверный перечень файлов")
+    expected = {Path(item) for item in (*files, MANIFEST)}
+    expected.update(parent for name in files for parent in Path(name).parents if parent != Path("."))
+    require(folder.is_dir() and not folder.is_symlink()
+            and {p.relative_to(folder) for p in folder.rglob("*")} == expected
+            and all(not (folder / item).is_symlink() for item in expected),
+            f"Посторонние файлы, ссылки или неполный комплект — {folder}")
+    for name in files:
         path = folder / name
         regular(path)
         with path.open("rb") as stream:
@@ -111,6 +123,7 @@ def install(lib, link, menu):
         previous = Path(tmp_lib) / "previous"
         staging.mkdir()
         for name in (*FILES, MANIFEST):
+            (staging / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(PACKAGE / name, staging / name)
         (staging / NAME).chmod(0o755)
         verify(staging)
@@ -140,6 +153,26 @@ def install(lib, link, menu):
             raise
 
 
+def detach_clients(home, data, lib):
+    # The profile and manually installed extensions belong to the editor.
+    registration = home / ".mozilla/native-messaging-hosts/org.layout_switcher.firefox.json"
+    if (registration.resolve() == registration and registration.is_file()
+            and registration.stat().st_nlink == 1 and registration.stat().st_size < 16384):
+        try:
+            config = json.loads(registration.read_bytes())
+        except (ValueError, UnicodeError):
+            config = None
+        if config == {"name": "org.layout_switcher.firefox", "description": "Layout Switcher",
+                      "type": "stdio", "path": str(lib / NAME),
+                      "allowed_extensions": ["layout-switcher@layout-switcher.local"]}:
+            registration.unlink()
+    parent = data / NAME / "code-extensions"
+    link = parent / "code"
+    if (parent.resolve() == parent and link.is_symlink()
+            and link.readlink() == lib / "integrations/code"):
+        link.unlink()
+
+
 def apply(action, home, lib):
     link = home / ".local/bin" / NAME
     data = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share")
@@ -151,9 +184,7 @@ def apply(action, home, lib):
         require(path.resolve() == path, f"Нужен абсолютный путь без символических ссылок — {path}")
     info = verify(PACKAGE)
     if lib.exists():
-        require(lib.is_dir() and {p.name for p in lib.iterdir()} == {*FILES, MANIFEST},
-                f"В каталоге установки есть посторонние файлы — {lib}")
-        verify(lib)
+        installed = verify(lib)
     if os.path.lexists(link):
         require(lib.exists() and link.is_symlink() and link.readlink() == lib / NAME,
                 f"Существующая команда не принадлежит установщику — {link}")
@@ -183,10 +214,16 @@ def apply(action, home, lib):
     if autostart.exists() or cli(binary, "get", "autostart") == "true":
         cli(binary, "reset", "autostart")
     if lib.exists():
+        if installed["format"] == 2:
+            detach_clients(home, data, lib)
         link.unlink(missing_ok=True)
         menu.unlink(missing_ok=True)
-        for name in (*FILES, MANIFEST):
+        names = installed["sha256"]
+        directories = {parent for name in names for parent in Path(name).parents if parent != Path(".")}
+        for name in (*names, MANIFEST):
             (lib / name).unlink()
+        for directory in sorted(directories, key=lambda p: len(p.parts), reverse=True):
+            (lib / directory).rmdir()
         lib.rmdir()
     if action == "purge":
         purge(profile)

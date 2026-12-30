@@ -23,6 +23,9 @@ DESKTOP = NAME + ".desktop"
 FILES = {NAME, "liblayout_switcher.so", "build.json", DESKTOP, "install.md", "install.py"}
 
 
+ASSETS = set(runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/install.py"))["ASSETS"])
+
+
 def check(ok, message):
     if not ok:
         raise ValueError(message)
@@ -37,8 +40,9 @@ def unpack(archive, directory):
     check(re.fullmatch(r"layout-switcher-\d+\.\d+\.\d+-[a-f0-9]{12}-linux-x86_64", stem),
           "Неверное имя пакета")
     with tarfile.open(archive, "r:gz") as tar:
-        check(len(tar.getmembers()) == len(FILES)
-              and {m.name for m in tar} == {stem + "/" + name for name in FILES}
+        entries = {m.name for m in tar}
+        check(len(tar.getmembers()) == len(entries)
+              and entries in [{stem + "/" + name for name in files} for files in (FILES, FILES | ASSETS)]
               and all(m.isfile() and m.size <= 64 * 1024 * 1024 for m in tar),
               "Неожиданный состав пакета")
         tar.extractall(directory, filter="data")
@@ -126,6 +130,29 @@ def exercise(env, current, previous, gui):
     print("Установка, настройки и замена предыдущей копии — успешно")
     if gui:
         launch()
+    if (lib / "integrations").exists():
+        extra = lib / "integrations/code/foreign"
+        extra.write_text("keep")
+        setup("install", expect=False)
+        check(extra.read_text() == "keep", "Обновление затёрло посторонний файл")
+        extra.unlink()
+        (home / ".mozilla").mkdir(exist_ok=True)
+        registration = home / ".mozilla/native-messaging-hosts/org.layout_switcher.firefox.json"
+        run(cli, "firefox", "prepare")
+        run(cli, "firefox", "prepare")
+        check(json.loads(registration.read_text())["path"] == str(lib / NAME), "Неверный путь Firefox")
+        run(cli, "firefox", "remove")
+        check(not registration.exists(), "Подключение осталось")
+        registration.write_text("foreign")
+        for action in ("prepare", "remove"):
+            run(cli, "firefox", action, expect=False)
+            check(registration.read_text() == "foreign", "Затёрта чужая регистрация")
+        registration.unlink()
+        run(cli, "firefox", "prepare")
+        extensions = data / NAME / "code-extensions"
+        extensions.mkdir(parents=True, exist_ok=True)
+        (extensions / "code").symlink_to(lib / "integrations/code")
+        (extensions / "other").write_text("keep")
     extra = lib / "foreign"
     extra.write_text("keep")
     setup("uninstall", expect=False)
@@ -137,7 +164,11 @@ def exercise(env, current, previous, gui):
         run(cli, "history", "enable")
         run(cli, "set", "history-persist", "true")
         run(cli, "history", "add", text="тестовая копия")
+    managed = (lib / "integrations").exists()
     setup("uninstall")
+    if managed:
+        check(not registration.exists() and not (extensions / "code").is_symlink()
+              and (extensions / "other").read_text() == "keep", "Ошибка отключения клиентов")
     check(not any(os.path.lexists(p) for p in (cli, lib, menu, login)), "Файлы программы остались")
     check(run(current / NAME, "status") == "Остановлен", "Процесс остался после удаления")
     check(json.loads(run(current / NAME, "list", "rules")) == {"example": "keep"},

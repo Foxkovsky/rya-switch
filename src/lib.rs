@@ -1,6 +1,8 @@
 //! Linux desktop controller. GTK is initialised only in the graphical process.
 mod actions;
+mod bridge;
 mod cinnamon;
+mod clients;
 mod config;
 mod desktop;
 mod editor;
@@ -27,6 +29,9 @@ const HELP: &str = r#"Layout Switcher · RU ↔ EN
   layout-switcher words                        Числа или суммы прописью
   layout-switcher decide EN|RU|--batch         Решение и конечная раскладка в JSON
   layout-switcher run -- ПРОГРАММА [АРГУМЕНТЫ]   Подключить редактор GTK 3
+  layout-switcher open writer ФАЙЛ.odt | open code ФАЙЛ.txt
+  layout-switcher open velocitty               Новое окно с отдельным Bash
+  layout-switcher firefox prepare | firefox remove   Подключение расширения Firefox
   layout-switcher convert [EN|RU]              Преобразовать текст из stdin
   layout-switcher check [EN|RU]                Проверить слово из stdin
   layout-switcher config                       Сводка без пользовательских строк
@@ -91,6 +96,10 @@ pub fn run() -> ExitCode {
                 _,
             ) => config::command(&args),
             ("shell", [shell]) if shell == "bash" => Ok(include_str!("readline.bash").into()),
+            ("open", [app, rest @ ..]) => clients::open(app, rest),
+            ("firefox", [action]) => clients::firefox(action),
+            (path, [addon]) if clients::native(path, addon) => clients::reply(),
+            ("bridge", [app, action]) => bridge::command(app, action),
             ("--readline", []) => filters::readline(),
             ("doctor", []) => ipc::doctor(),
             ("start", [flag]) if flag == "--headless" => {

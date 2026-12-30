@@ -31,6 +31,17 @@ if [[ ${2:-} == --browser ]]; then
     test -x /usr/lib/firefox/firefox
     rsync -rltH /usr/lib/firefox/ usr/lib/firefox/
 fi
+if [[ ${2:-} == --app ]]; then
+    cp -L /usr/bin/{dirname,basename,which,find,expr,sha256sum,velocitty,firefox} usr/bin/
+    for part in bin/libreoffice \
+        lib/{libreoffice,firefox} lib/python3/dist-packages/{velocitty,xapp,setproctitle,uno.py,unohelper.py} \
+        share/{velocitty,code,libreoffice,fonts/truetype/liberation,fonts/truetype/liberation2,terminfo} \
+        lib/terminfo; do
+        if test -e "/usr/$part"; then
+            rsync -rltH --relative --exclude='node-compile-cache' --exclude='__pycache__' "/usr/./$part" usr/
+        fi
+    done
+fi
 mksquashfs usr usr.sfs -all-root -comp lz4 -noappend -no-progress -processors 2 -no-xattrs -quiet
 
 mkdir -p rd/{dev,proc,sys,tmp,root,mod,bin,files/test/package}
@@ -39,6 +50,15 @@ ln -s busybox rd/bin/sh
 for module in virtio_dma_buf virtio-gpu virtio_input; do
     zstd -qd -c "$(modinfo -n "$module")" > "rd/mod/$module.ko"
 done
+if [[ ${2:-} == --app ]]; then
+    cp "$src/.."/check-{apps,editor,code,firefox,velocitty,writer}.py rd/files/test/
+    mkdir -p rd/files/etc/libreoffice/registry
+    cp /etc/libreoffice/{psprint.conf,soffice.sh,sofficerc} rd/files/etc/libreoffice/
+    cp /etc/libreoffice/registry/main.xcd rd/files/etc/libreoffice/registry/
+fi
+if [[ -d "$package/integrations" ]]; then
+    cp -R "$package/integrations" rd/files/test/package/
+fi
 install -m 755 "$src/init" rd/init
 cp "$src"/{start,guest.py} rd/files/test/
 install -m 755 "$package"/{liblayout_switcher.so,layout-switcher} rd/files/test/package/
@@ -106,7 +126,7 @@ Wants=qa.service
 ExecStart=/bin/bash /test/monitor
 EOF
     cat >test/monitor <<'EOF'
-for i in {1..75}; do
+for i in {1..100}; do
     if test -e /tmp/done; then break; fi
     sleep 1
 done

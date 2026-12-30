@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess as sp
+import runpy
 import time
 
 PROGRAM = Path("/home/qa/.local/bin/layout-switcher")
@@ -224,10 +225,88 @@ def exercise(app, language):
     save("ы", "ru")
 
 
+class Seat:
+    """Check the test surface on the native Wayland seat before each requested edge."""
+    compositor = None  # The host XKB group does not supply these events.
+    sequence = 0
+
+    def __init__(self, process, shell, trace):
+        self.process, self.path, self.title = process, trace, ""
+
+    def focused(self):
+        log = self.path.read_text(errors="replace")
+        titles = re.findall(r'xdg_toplevel[#@]\d+\.set_title\("(.*?)"\)', log)
+        focus = re.findall(r"wl_keyboard[#@]\d+\.(enter|leave)\(", log)
+        self.title = titles[-1] if titles else ""
+        return "layout-test" in self.title and focus[-1:] == ["enter"]
+
+    def key(self, code, down, delay=.025):
+        if not self.focused():
+            raise RuntimeError("Lost focus")
+        Seat.sequence += 1
+        print("QASTEP", Seat.sequence, ("down" if down else "up") + str(code), flush=True)
+        time.sleep(delay)
+
+    def type(self, codes, modifiers=(), *, fast=False):
+        for mod in modifiers:
+            self.key(mod, True)
+        for code in codes:
+            for down in [True, False]:
+                self.key(code, down, .006 if fast else .025)
+        for mod in reversed(modifiers):
+            self.key(mod, False)
+
+    def source(self):
+        return source()
+
+    def prepare(self, group):
+        if not self.focused():
+            raise RuntimeError("Lost focus before source switch")
+        set_source(("us", "ru")[group])
+        time.sleep(.25)
+
+
+def application(name):
+    if name not in ("xed", "code", "velocitty", "writer", "firefox"):
+        raise ValueError(name)
+    os.environ.update(XDG_CONFIG_HOME="/home/qa/.config", XDG_DATA_HOME="/home/qa/.local/share",
+                      XDG_CACHE_HOME="/home/qa/.cache", PYTHONDONTWRITEBYTECODE="1", GSK_RENDERER="cairo")
+    test = runpy.run_path("/test/check-" + ("apps" if name == "xed" else name) + ".py")
+    print("QA", name, cli("--version"), "Cinnamon Wayland")
+    runtime = Path(os.environ["XDG_RUNTIME_DIR"])
+    try:
+        if name == "xed":
+            cli("set", "notifications", "false")
+            cli("shortcuts")
+            cli("start", "--headless")
+            command, target = test["command"]("xed", "wayland")
+            trace = runtime / "xed.log"
+            with test["launched"]([PROGRAM, "run", "--", *command],
+                                  dict(os.environ, WAYLAND_DEBUG="client"), trace) as app:
+                test["exercise"]("xed", Seat(app, True, trace), target, cli)
+        else:
+            test["run_test"](PROGRAM.resolve(strict=True), runtime, True, Seat)
+    except Exception:
+        for directory in [runtime, Path.cwd()]:
+            for trace in directory.glob("*.log"):
+                messages = [row for row in trace.read_text(errors="replace").splitlines()
+                            if not re.match(r"^\[ *[0-9.]+\]", row)]
+                trace_text = trace.read_text(errors="replace")
+                print("QA STATE", len(trace_text), (runtime / "ready").exists(),
+                      re.findall(r'xdg_toplevel[#@]\d+\.set_title\("(.*?)"\)', trace_text)[-1:],
+                      re.findall(r"wl_keyboard[#@]\d+\.(enter|leave)\(", trace_text)[-1:])
+                print("QA ERROR", trace.name, "\n".join(messages[-10:])[-720:])
+        raise
+    print("QA PASS", name, flush=True)
+
+
 def main():
     if (os.getuid() != 1000 or Path.home() != TARGET.parent or os.environ.get("DISPLAY")
             or os.environ.get("GDK_BACKEND") != "wayland" or "rdinit=/init" not in Path("/proc/cmdline").read_text()):
         raise RuntimeError("Expected disposable guest")
+    match = re.search(r"\blayoutqa.app=([a-z]+)", Path("/proc/cmdline").read_text())
+    if match:
+        return application(match[1])
     TARGET.touch(exist_ok=False)
     language = "layoutqa.language=1" in Path("/proc/cmdline").read_text().split()
     if language:

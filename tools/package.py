@@ -66,11 +66,11 @@ def metadata(folder, version, commit, epoch):
     if not versions or not libraries:
         raise ValueError("Не удалось определить зависимости ELF")
     return {
-        "package": NAME, "format": 1, "version": version, "commit": commit,
+        "package": NAME, "format": 2 if (folder / "integrations").exists() else 1, "version": version, "commit": commit,
         "commit_utc": dt.datetime.fromtimestamp(epoch, dt.timezone.utc).isoformat(),
         "compiler": output("rustc", "--version"), "target": "x86_64-unknown-linux-gnu",
         "glibc": ".".join(map(str, max(versions))), "libraries": sorted(libraries),
-        "sha256": {p.name: checksum(p) for p in sorted(folder.iterdir())}
+        "sha256": {str(p.relative_to(folder)): checksum(p) for p in sorted(folder.rglob("*")) if p.is_file()}
     }
 
 
@@ -78,8 +78,10 @@ def compress(folder, path, epoch):
     with path.open("xb") as file, gzip.GzipFile(
             filename="", fileobj=file, mode="wb", mtime=epoch) as gz, tarfile.open(
                 fileobj=gz, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-        for item in sorted(folder.iterdir()):
-            info = tar.gettarinfo(str(item), arcname=f"{folder.name}/{item.name}")
+        for item in sorted(folder.rglob("*")):
+            if item.is_dir():
+                continue
+            info = tar.gettarinfo(str(item), arcname=str(item.relative_to(folder.parent)))
             info.uid = info.gid = 0
             info.uname = info.gname = "root"
             info.mtime = epoch
@@ -99,6 +101,8 @@ def deb(folder, dest, info, env):
     tree.chmod(0o755)
     for name in PROGRAMS:
         shutil.copyfile(folder / name, lib / name).chmod(0o755)
+    if (folder / "integrations").is_dir():
+        shutil.copytree(folder / "integrations", lib / "integrations")
     (tree / "usr/bin" / NAME).symlink_to("../lib/layout-switcher/layout-switcher")
     shutil.copyfile(folder / DESKTOP, share / "applications" / DESKTOP)
     for name in ("install.md", "build.json"):
@@ -145,6 +149,8 @@ def package(out, ref, with_deb):
             shutil.copyfile(target / "release" / program, folder / program).chmod(0o755)
         for path in ["packaging/install.py", "docs/install.md", "data/" + DESKTOP]:
             shutil.copyfile(source / path, folder / Path(path).name)
+        if (source / "src/integrations").is_dir():
+            shutil.copytree(source / "src/integrations", folder / "integrations")
         info = metadata(folder, version, commit, epoch)
         (folder / "build.json").write_text(json.dumps(info, indent=2, sort_keys=True) + "\n")
         files = [work / (name + ".tar.gz")]

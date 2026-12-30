@@ -346,6 +346,9 @@ def probe(args):
             return sp.check_output([binary, *cmd], env=env, text=True, timeout=6).strip()
 
         try:
+            if args.integrated and args.app != "xed":
+                client = runpy.run_path(str(TOOLS / f"check-{args.app}.py"))
+                return client["run_test"](binary.resolve(strict=True), runtime, shell, Keyboard)
             cli("set", "notifications", "false")
             cli("put", "hotkeys", "convert", "<Control><Alt><Shift>j")
             cli("put", "hotkeys", "undo", "<Control><Alt><Shift>k")
@@ -368,6 +371,7 @@ def main():
     parser.add_argument("archive", type=Path)
     parser.add_argument("--app", choices=APPS)
     parser.add_argument("--cinnamon", action="store_true", help="Вложенный Cinnamon Wayland без XWayland")
+    parser.add_argument("--integrated", action="store_true", help="Проверить отдельные подключения версии 0.4.0")
     parser.add_argument("--workspace", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.workspace:
@@ -378,7 +382,8 @@ def main():
         for app in [args.app] if args.app else APPS:
             work = root / app
             work.mkdir(mode=0o700)
-            X["isolated"](work, bundle, args.cinnamon, script=__file__, extra=("--app", app), timeout=80)
+            extra = ["--app", app] + (["--integrated"] if args.integrated else [])
+            X["isolated"](work, bundle, args.cinnamon, script=__file__, extra=extra, timeout=115)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,28 @@
+{
+  "name": "layout-switcher",
+  "displayName": "Layout Switcher · RU ↔ EN",
+  "publisher": "layout-switcher",
+  "version": "0.1.0",
+  "engines": { "vscode": "^1.95.0" },
+  "main": "./extension.js",
+  "extensionKind": ["ui"],
+  "activationEvents": ["onLanguage:plaintext"],
+  "capabilities": {
+    "untrustedWorkspaces": { "supported": true },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "keybindings": [
+      {
+        "command": "layoutSwitcher.convert",
+        "key": "ctrl+alt+shift+j",
+        "when": "layoutSwitcher.ready && editorTextFocus && editorLangId == plaintext && resourceScheme == file && !editorReadonly && !editorHasMultipleSelections && !isInDiffEditor && !inSnippetMode"
+      },
+      {
+        "command": "layoutSwitcher.undo",
+        "key": "ctrl+alt+shift+k",
+        "when": "layoutSwitcher.ready && editorTextFocus && editorLangId == plaintext && resourceScheme == file && !editorReadonly && !editorHasMultipleSelections && !isInDiffEditor && !inSnippetMode"
+      }
+    ]
+  }
+}
