@@ -41,6 +41,10 @@ static BOOL standard(HKL layout, WORD lang) {
     return (DWORD)(UINT_PTR)layout == (DWORD)MAKELONG(lang, lang);
 }
 
+BOOL rya_standard_layout(HKL layout) {
+    return standard(layout, US) || standard(layout, RU);
+}
+
 static BOOL focus(Position *pos) {
     GUITHREADINFO info = {0};
     info.cbSize = sizeof(info);
@@ -67,7 +71,7 @@ static BOOL focus(Position *pos) {
     // undoes EM_REPLACESEL by deleting the replacement, losing the original.
     if (plain && (style & ES_MULTILINE) && !(style & (ES_AUTOVSCROLL | WS_VSCROLL))) return FALSE;
     HKL layout = GetKeyboardLayout(tid);
-    if (!standard(layout, US) && !standard(layout, RU)) return FALSE;
+    if (!rya_standard_layout(layout)) return FALSE;
     LRESULT mask;
     if (!message(field, EM_GETPASSWORDCHAR, 0, 0, &mask) || mask) return FALSE;
     *pos = (Position){root, field, pid, tid, 0, 0, layout};
@@ -138,7 +142,7 @@ static void unselect(const Position *p, DWORD start) {
         message(p->field, EM_SETSEL, p->caret, p->caret, NULL);
 }
 
-static HKL opposite(HKL layout) {
+HKL rya_opposite(HKL layout) {
     HKL layouts[64];
     int n = GetKeyboardLayoutList(64, layouts);
     WORD wanted = LOWORD((UINT_PTR)layout) == RU ? US : RU;
@@ -152,7 +156,7 @@ static void correct(const Position *p, unsigned epoch) {
     WCHAR before[LIMIT + 1], changed[LIMIT + 1], current[LIMIT + 1];
     size_t n = prefix(p, before);
     if (n < 4) goto done;
-    HKL target = opposite(p->layout);
+    HKL target = rya_opposite(p->layout);
     if (!target || !still_here(p, p->caret, epoch)) goto done;
     memcpy(changed, before, (n + 1) * sizeof(WCHAR));
     size_t suffix = rya_auto_utf16(changed, n, LOWORD((UINT_PTR)p->layout) == RU, spell_known);

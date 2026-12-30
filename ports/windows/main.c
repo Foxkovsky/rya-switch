@@ -6,18 +6,23 @@
 #include <wchar.h>
 #include "rya.h"
 #include "auto.h"
+#include "web.h"
 
 _Static_assert(sizeof(wchar_t) == 2, "Windows UTF-16 wchar_t required");
 #define MAX_UNITS (16u * 1024u * 1024u)
 #define S(v) MulDiv((v), (int)g_dpi, 96)
-enum { ID_EN_RU = 1001, ID_RU_EN, ID_COPY, ID_MAC, ID_GB, ID_INPUT, ID_OUTPUT, ID_AUTO };
+enum { ID_EN_RU = 1001, ID_RU_EN, ID_COPY, ID_MAC, ID_GB, ID_INPUT, ID_OUTPUT, ID_AUTO, ID_WEB };
 static HINSTANCE g_inst;
-static HWND g_auto, g_input, g_output, g_source, g_result, g_to_ru, g_to_en, g_copy, g_mac, g_gb, g_status;
+#define WEB_LABEL L"Включить также поля Chromium и Electron (экспериментально)"
+static HWND g_web, g_auto, g_input, g_output, g_source, g_result, g_to_ru, g_to_en, g_copy, g_mac, g_gb, g_status;
 static BOOL g_test, g_failed, g_enabled;
 enum { AUTO_TIMER = 1 };
 
 static void stop_auto(HWND hwnd) {
     g_enabled = FALSE;
+    web_stop();
+    CheckDlgButton(hwnd, ID_WEB, BST_UNCHECKED);
+    EnableWindow(g_web, FALSE);
     KillTimer(hwnd, AUTO_TIMER);
     rya_stop();
 }
@@ -27,6 +32,8 @@ static void toggle_auto(HWND hwnd) {
         stop_auto(hwnd);
     } else if (rya_start() && SetTimer(hwnd, AUTO_TIMER, 32, NULL)) {
         g_enabled = TRUE;
+        SetWindowTextW(g_web, WEB_LABEL);
+        EnableWindow(g_web, TRUE);
     } else {
         stop_auto(hwnd);
         CheckDlgButton(hwnd, ID_AUTO, BST_UNCHECKED);
@@ -99,9 +106,10 @@ static void layout(HWND hwnd) {
     GetClientRect(hwnd, &rc);
     int m = S(18), gap = S(12), col = (rc.right - 2*m - gap) / 2;
     int right = m + col + gap, top = m + S(24), button = S(34);
-    int by = rc.bottom - m - button - S(40), height = by - gap - top;
+    int by = rc.bottom - m - button - S(68), height = by - gap - top;
     int half = (col - gap) / 2;
     MoveWindow(g_auto, m, by + button + gap, rc.right - 2*m, S(24), TRUE);
+    MoveWindow(g_web, m, by + button + gap + S(28), rc.right - 2*m, S(24), TRUE);
     MoveWindow(g_source, m, m, half, S(22), TRUE);
     MoveWindow(g_result, right, m, half, S(22), TRUE);
     MoveWindow(g_mac, m + half, m, col - half, S(20), TRUE);
@@ -162,7 +170,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_auto = add(hwnd, L"BUTTON",
             L"Автопереключение RU ↔ EN в других приложениях после пробела",
             WS_TABSTOP | BS_AUTOCHECKBOX, ID_AUTO);
-        if (!g_auto || !g_input || !g_output || !g_source || !g_result || !g_to_ru || !g_to_en ||
+        g_web = add(hwnd, L"BUTTON", WEB_LABEL,
+            WS_TABSTOP | BS_AUTOCHECKBOX | WS_DISABLED, ID_WEB);
+        if (!g_web || !g_auto || !g_input || !g_output || !g_source || !g_result || !g_to_ru || !g_to_en ||
             !g_mac || !g_gb || !g_copy || !g_status) return -1;
         SendMessageW(g_input, EM_SETLIMITTEXT, MAX_UNITS - 1, 0);
         SendMessageW(g_output, EM_SETLIMITTEXT, MAX_UNITS - 1, 0);
@@ -186,6 +196,19 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         size->ptMinTrackSize.y = S(340);
         return 0;
     }
+    case WM_RYA_WEB_ERROR:
+        if (g_enabled && web_error_is_current(wp)) {
+            web_stop();
+            CheckDlgButton(hwnd, ID_WEB, BST_UNCHECKED);
+            if (lp) {
+                SetWindowTextW(g_web, L"Веб-поля на паузе. Проверьте последнее слово. Отмена в исходном поле — Ctrl+Z.");
+                SetWindowTextW(hwnd, L"RЯ Switch · Веб-поля на паузе");
+                FlashWindow(hwnd, FALSE);
+            } else {
+                MessageBoxW(hwnd, L"Windows UI Automation недоступна.", L"RЯ Switch", MB_ICONERROR);
+            }
+        }
+        return 0;
     case WM_TIMER:
         if (wp == AUTO_TIMER && g_enabled) rya_tick();
         return 0;
@@ -197,6 +220,15 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (event != BN_CLICKED) return 0;
         if (id == ID_AUTO && (HWND)lp == g_auto) toggle_auto(hwnd);
+        if (id == ID_WEB && (HWND)lp == g_web && g_enabled) {
+            SetWindowTextW(g_web, WEB_LABEL);
+            SetWindowTextW(hwnd, L"RЯ Switch · Авто включено");
+            if (IsDlgButtonChecked(hwnd, ID_WEB) != BST_CHECKED) web_stop();
+            else if (!web_start(hwnd)) {
+                CheckDlgButton(hwnd, ID_WEB, BST_UNCHECKED);
+                MessageBoxW(hwnd, L"Не удалось подключить веб-поля.", L"RЯ Switch", MB_ICONERROR);
+            }
+        }
         if (id == ID_GB || id == ID_MAC) invalidate();
         if (id == ID_COPY) copy_edit(hwnd, g_output);
         if (id == ID_EN_RU || id == ID_RU_EN) {
@@ -232,9 +264,9 @@ static BOOL example(LPCWSTR input, HWND button, LPCWSTR expected) {
 static int self_test(void) {
     if (g_enabled || IsDlgButtonChecked(GetParent(g_auto), ID_AUTO)) return 5;
     SendMessageW(g_auto, BM_CLICK, 0, 0);
-    if (!g_enabled) return 6;
+    if (!g_enabled || !IsWindowEnabled(g_web)) return 6;
     SendMessageW(g_auto, BM_CLICK, 0, 0);
-    if (g_enabled) return 7;
+    if (g_enabled || IsWindowEnabled(g_web)) return 7;
     if (!example(L"Ghbdtn? vbh!\r\n🙂", g_to_ru, L"Привет, мир!\r\n🙂") ||
         !example(L"кгые", g_to_en, L"rust")) return 2;
     SendMessageW(g_mac, BM_CLICK, 0, 0);
@@ -261,7 +293,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR args, int show) {
     g_dpi = GetDpiForSystem();
     HWND window = CreateWindowExW(WS_EX_CONTROLPARENT, wc.lpszClassName, L"RЯ Switch",
         WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
-        S(840), S(500), NULL, NULL, inst, NULL);
+        S(840), S(528), NULL, NULL, inst, NULL);
     if (!window) return 1;
     if (g_test) {
         int code = self_test();

@@ -61,7 +61,8 @@ def main():
             "-lole32", "-luuid", "-o", out / "test-words.exe")
         adapter = [HERE / "auto.c", HERE / "spell.c", *libs, "-luser32", "-lgdi32", "-lole32", "-luuid"]
         run(cc, *flags, "-municode", HERE / "test-fields.c", *adapter, "-o", out / "test-fields.exe")
-        run(cc, *flags, "-mwindows", "-municode", HERE / "main.c", "rya.o", *adapter,
+        run(cc, *flags, "-mwindows", "-municode", HERE / "main.c", HERE / "web.c",
+            "rya.o", *adapter, "-loleaut32",
             "-o", out / "rya-switch.exe")
 
 

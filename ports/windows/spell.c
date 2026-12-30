@@ -5,8 +5,8 @@
 #include <spellcheck.h>
 #include "spell.h"
 
-static ISpellChecker *g_checker[2];
-static int g_ready;
+static _Thread_local ISpellChecker *g_checker[2];
+static _Thread_local int g_ready;
 
 void spell_stop(void) {
     for (int i = 0; i < 2; ++i) {
