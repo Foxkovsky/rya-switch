@@ -2,6 +2,7 @@
 use super::*;
 use crate::transform;
 mod clipboard_ui;
+pub(super) mod diary_copy;
 #[link(name = "libgtk-3.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
     fn gtk_widget_get_toplevel(w: P) -> P;
@@ -298,6 +299,10 @@ pub(super) unsafe fn clipboard(
     let target = Target::new(view, ed, epoch, cfg);
     if action == "diary-add" {
         clipboard_ui::diary(&target);
+        return 1;
+    }
+    if action == "diary-clipboard" {
+        diary_copy::manual(&target);
         return 1;
     }
     if action == "history-add" || action == "history-pick" {

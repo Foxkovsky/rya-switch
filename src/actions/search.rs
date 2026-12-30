@@ -1,6 +1,7 @@
 use crate::config::{Config, valid_site};
 use std::fmt::Write;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -70,28 +71,59 @@ fn send(
 }
 
 fn open(url: &str) -> Result<String, String> {
-    let mut child = Command::new("xdg-open")
-        .arg(url)
+    dispatch(
+        Command::new("xdg-open").arg(url),
+        "Запрос передан браузеру.",
+        "Не удалось запустить xdg-open. Проверьте браузер по умолчанию.",
+        "Не удалось открыть поиск. Проверьте браузер по умолчанию.",
+    )
+}
+
+pub(super) fn dispatch(
+    cmd: &mut Command,
+    success: &str,
+    missing: &str,
+    failure: &str,
+) -> Result<String, String> {
+    let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| "Не удалось запустить xdg-open. Проверьте браузер по умолчанию.")?;
-    // Some handlers wait for the browser to exit. Never kill a user application,
-    // re-submit the query, or block the caller for the lifetime of the browser.
+        .map_err(|_| missing)?;
+    // A mail client or browser may run for the whole session. Never kill it
+    // or retry the request when its launcher outlives the feedback window.
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok("Запрос передан браузеру.".into()),
+            Ok(Some(status)) if status.success() => return Ok(success.into()),
             Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
             Ok(None) => {
-                thread::spawn(move || {
-                    let _ = child.wait();
-                });
-                return Ok("Обработчик запущен. Открытие страницы пока не подтверждено.".into());
+                reap_later(child);
+                return Ok("Обработчик запущен. Результат пока не подтверждён.".into());
             }
-            _ => return Err("Не удалось открыть поиск. Проверьте браузер по умолчанию.".into()),
+            _ => return Err(failure.into()),
         }
+    }
+}
+
+// One waiter for all slow desktop handlers. The last exit and the next
+// insertion are serialized, so an idle session keeps no polling thread.
+fn reap_later(child: Child) {
+    static HANDLERS: Mutex<Vec<Child>> = Mutex::new(Vec::new());
+    let mut list = HANDLERS.lock().unwrap();
+    list.push(child);
+    if list.len() == 1 {
+        thread::spawn(|| {
+            loop {
+                thread::sleep(Duration::from_millis(250));
+                let mut list = HANDLERS.lock().unwrap();
+                list.retain_mut(|child| matches!(child.try_wait(), Ok(None)));
+                if list.is_empty() {
+                    break;
+                }
+            }
+        });
     }
 }
 

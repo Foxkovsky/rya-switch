@@ -25,7 +25,7 @@ fn page(key: &str) -> &'static str {
         "hints" | "notifications" | "floating" | "pinned" | "autohide" | "indicator" => "indicator",
         "sounds" => "sounds",
         "clipboard-preview" | "diary" | "history" | "history-persist" | "diary-words"
-        | "diary-days" => "privacy",
+        | "diary-days" | "diary-on-copy" => "privacy",
         "updates" | "beta" => "profile",
         k if k.starts_with("search-") => "search",
         k if k.starts_with("sound-") => "sounds",
@@ -161,8 +161,9 @@ impl View {
         );
         hint(
             pages["privacy"],
-            "История и дневник независимы. Добавляйте записи вручную в терминале или по сочетанию клавиш. Фоновый сбор отключён.",
+            "История и дневник независимы. Разрешение записи при копировании действует только в подключённых полях GTK 3. Отключение дневника отзывает его.",
         );
+        button(row(pages["privacy"], 0), "Открыть дневник", "diary-view");
         hint(
             pages["sounds"],
             "Введите system, off или полный путь к WAV. Примените значение галочкой или клавишей Enter.",
@@ -306,6 +307,7 @@ impl View {
         button(search, "Сбросить настройки поиска", "reset-search");
         let profile = pages["profile"];
         button(profile, "Проверить обновления", "updates");
+        button(profile, "Поделиться приложением…", "share");
         label(profile, "Перенос настроек", "section", false);
         hint(
             profile,
@@ -419,6 +421,9 @@ impl View {
     pub unsafe fn populate(&self, cfg: &Config, prev: Option<&Config>) {
         quiet(|| {
             for &(key, kind, w) in &self.fields {
+                if key == "diary-on-copy" {
+                    gtk_widget_set_sensitive(w, cfg.enabled("diary").into());
+                }
                 if prev.is_some_and(|p| p.get(key) == cfg.get(key)) {
                     continue;
                 }

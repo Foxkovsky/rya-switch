@@ -25,6 +25,9 @@ unsafe extern "C" {
     pub fn gtk_main();
     pub fn gtk_main_quit();
     pub fn gtk_window_new(ty: i32) -> P;
+    fn gtk_window_is_active(w: P) -> i32;
+    fn gtk_window_has_toplevel_focus(w: P) -> i32;
+    fn gtk_widget_get_toplevel(w: P) -> P;
     pub fn gtk_window_present(w: P);
     pub fn gtk_window_present_with_time(w: P, time: u32);
     pub fn gtk_widget_add_events(w: P, mask: i32);
@@ -214,6 +217,9 @@ pub fn quiet(f: impl FnOnce()) {
 pub fn take() -> Vec<String> {
     EVENTS.take()
 }
+pub fn enqueue_draft(link: &str) {
+    EVENTS.with_borrow_mut(|q| q.push(format!("draft/{link}")));
+}
 unsafe extern "C" fn released(data: P, _closure: P) {
     drop(Box::from_raw(data.cast::<String>()))
 }
@@ -261,9 +267,18 @@ pub unsafe fn close_to_tray(w: P) {
 pub fn confirmed_command(q: &str, site: &str, engine: &str) -> String {
     format!("submit/{}", serde_json::json!([q, site, engine]))
 }
+pub unsafe fn search_focused(query: P) -> bool {
+    let window = gtk_widget_get_toplevel(query);
+    gtk_widget_get_mapped(query) != 0
+        && gtk_window_is_active(window) != 0
+        && gtk_window_has_toplevel_focus(window) != 0
+}
 pub unsafe fn on_submit(button: P, fields: [P; 3]) {
     unsafe extern "C" fn clicked(_: P, data: P) {
         let [query, site, engine] = *data.cast::<[P; 3]>();
+        if !search_focused(query) {
+            return;
+        }
         let cmd = confirmed_command(&read(query), &read(site), &selected(engine));
         EVENTS.with_borrow_mut(|q| q.push(cmd));
     }

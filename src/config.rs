@@ -59,6 +59,7 @@ settings! {
     ("clipboard-preview", "Показывать результат преобразования буфера", "bool", "false"),
     ("single-line", "Исправлять однострочные поля GTK", "bool", "false"),
     ("diary", "Дневник", "bool", "false"),
+    ("diary-on-copy", "Записывать при копировании в редакторе", "bool", "false"),
     ("history-persist", "Сохранять историю после выхода", "bool", "false"),
     ("switch-selection", "Менять язык после исправления выделения", "bool", "true"),
     ("indicator", "Вид индикатора", "letters|flags", "letters"),
@@ -91,6 +92,7 @@ settings! {
 const LOCAL_ONLY: &[&str] = &[
     "autostart",
     "diary",
+    "diary-on-copy",
     "history",
     "history-persist",
     "clipboard-preview",
@@ -248,6 +250,11 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), String> {
+        if self.enabled("diary-on-copy") && !self.enabled("diary") {
+            return Err(
+                "Сначала включите дневник. Запись при копировании разрешается отдельно.".into(),
+            );
+        }
         for (key, value) in &self.options {
             check_option(key, value)?;
         }
@@ -320,6 +327,7 @@ impl Config {
                                 | "history-add"
                                 | "history-pick"
                                 | "diary-add"
+                                | "diary-clipboard"
                         ) {
                             return Err("Неизвестная команда. См. layout-switcher --help.".into());
                         }
@@ -407,6 +415,9 @@ impl Config {
             }
             _ => return Err("Неверная команда настройки. См. справку --help.".into()),
         }
+        if matches!(args, ["set", "diary", "false"] | ["reset", "diary"]) {
+            self.options.remove("diary-on-copy");
+        }
         // Check before GTK validation so reserved chords such as Alt+Tab
         // explain which Cinnamon action already owns them.
         let mut added = None;
@@ -419,6 +430,14 @@ impl Config {
         self.validate()?;
         Ok(added)
     }
+}
+
+/// The caller already owns config.lock for this profile.
+pub(crate) fn disable_diary_locked(root: &Path) -> Result<(), String> {
+    let mut cfg = store::load(root)?;
+    cfg.options.remove("diary");
+    cfg.options.remove("diary-on-copy");
+    store::save(root, &cfg, false)
 }
 
 pub fn command(args: &[String]) -> Result<String, String> {
@@ -489,9 +508,15 @@ mod tests {
                 "number" => "10",
                 choices => choices.split('|').find(|s| *s != original).unwrap(),
             };
+            if key == "diary-on-copy" {
+                cfg.apply(&["set", "diary", "true"]).unwrap();
+            }
             cfg.apply(&["set", key, value]).unwrap();
             assert_eq!(cfg.get(key), value);
             cfg.apply(&["reset", key]).unwrap();
+            if key == "diary-on-copy" {
+                cfg.apply(&["reset", "diary"]).unwrap();
+            }
             assert_eq!(cfg.get(key), original);
         }
         assert_eq!(cfg, Config::default());

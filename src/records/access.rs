@@ -49,11 +49,21 @@ fn first_line() -> Result<Secret> {
 impl Access {
     // Read stdin and derive keys before taking the profile lock. A waiting
     // reader must never stall keyboard handling in another application.
-    pub(super) fn prepare(dir: &Path, action: &str) -> Result<Self> {
+    pub(super) fn prepare(dir: &Path, action: &str, password: Option<Secret>) -> Result<Self> {
         let previous = current(dir)?;
         if let Some(record) = &previous {
             let (salt, expected) = record.0.split_at(SALT);
-            let derived = transfer_key(&first_line()?, salt)?;
+            let password = match password {
+                Some(password)
+                    if (12..=1024).contains(&password.0.len())
+                        && std::str::from_utf8(&password.0).is_ok_and(valid_line) =>
+                {
+                    password
+                }
+                Some(_) => return Err("Дневник защищён. Проверьте пароль.".into()),
+                None => first_line()?,
+            };
+            let derived = transfer_key(&password, salt)?;
             // SAFETY: both slices have exactly KEY bytes.
             if unsafe { sodium_memcmp(derived.0.as_ptr().cast(), expected.as_ptr().cast(), KEY) }
                 != 0

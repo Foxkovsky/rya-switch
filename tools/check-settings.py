@@ -35,6 +35,8 @@ def check(binary, profile):
         if not examples:
             raise RuntimeError(f"Нет примера для {key}")
         default = cli(query, key)
+        if key == "diary-on-copy":
+            cli("diary", "enable")
         for example in examples:
             args = shlex.split(example)
             cli(*args)
@@ -51,6 +53,8 @@ def check(binary, profile):
                 cli("reset", key)
             if cli(query, key) != default:
                 raise RuntimeError(f"Не восстановлено исходное значение {key}")
+        if key == "diary-on-copy":
+            cli("diary", "disable")
         counts[int(is_list)] += 1
     print(f"Проверено параметров — {counts[0]}, списков — {counts[1]}.")
 

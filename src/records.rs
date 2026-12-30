@@ -2,6 +2,7 @@
 mod access;
 mod history;
 mod journal;
+mod viewer;
 use crate::config::{self, Config};
 pub(crate) use history::{
     history_memory, history_snapshot, init_history_memory, is_history_host, reset_history_memory,
@@ -9,7 +10,8 @@ pub(crate) use history::{
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+pub(crate) use viewer::{Diary, DiaryRevision};
 
 type Result<T> = std::result::Result<T, String>;
 const MAX: usize = 4 * 1024 * 1024;
@@ -204,10 +206,7 @@ fn read(path: &Path, local: bool, max: usize) -> Result<Option<Secret>> {
         Err(_) => return Err(IO.into()),
     };
     let meta = file.metadata().map_err(|_| IO)?;
-    if !meta.is_file()
-        || meta.len() > max as u64
-        || (local && (meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() }))
-    {
+    if !meta.is_file() || meta.len() > max as u64 || (local && !private_file(&meta)) {
         return Err(IO.into());
     }
     let mut data = Secret(Vec::with_capacity(meta.len() as usize + 1));
@@ -256,11 +255,34 @@ fn directory(path: &Path) -> Result<()> {
     {
         return Err(IO.into());
     }
+    private_directory(path)
+}
+
+fn private_directory(path: &Path) -> Result<()> {
     let meta = path.symlink_metadata().map_err(|_| IO)?;
     if !meta.is_dir() || meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() } {
         return Err("Требуется личный каталог записей с правами 0700.".into());
     }
     Ok(())
+}
+
+fn private_file(meta: &fs::Metadata) -> bool {
+    meta.is_file()
+        && meta.nlink() == 1
+        && meta.mode() & 0o077 == 0
+        && meta.uid() == unsafe { libc::geteuid() }
+}
+
+fn profile() -> Result<PathBuf> {
+    let root = config::storage_dir()?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&root)
+        .map_err(|_| IO)?;
+    directory(&root)?;
+    directory(&root.join("records"))?;
+    Ok(root)
 }
 
 fn allow_add(cfg: &Config, name: &str) -> Result<()> {
@@ -274,11 +296,16 @@ fn allow_add(cfg: &Config, name: &str) -> Result<()> {
 }
 
 pub fn command(args: &[String]) -> Result<String> {
-    command_with_line(args, None, None)
+    command_with_line(args, None, None, None)
 }
 
 pub(crate) fn clear_history(snapshot: &history::HistorySnapshot) -> Result<String> {
-    command_with_line(&["history".into(), "clear".into()], None, Some(snapshot))
+    command_with_line(
+        &["history".into(), "clear".into()],
+        None,
+        Some(snapshot),
+        None,
+    )
 }
 
 pub(crate) fn add_history_selection(value: &str, persist: bool) -> Result<String> {
@@ -293,16 +320,39 @@ pub(crate) fn add_history_selection(value: &str, persist: bool) -> Result<String
     let mut line = Secret(Vec::with_capacity(value.len() + 1));
     line.0.extend_from_slice(value.as_bytes());
     line.0.push(b'\n');
-    command_with_line(&["history".into(), "add".into()], Some(line), None)
+    command_with_line(&["history".into(), "add".into()], Some(line), None, None)
 }
 
-pub(crate) fn add_diary(value: &str, group: u64) -> Result<String> {
+struct Consent<'a> {
+    cfg: &'a Config,
+    automatic: bool,
+    still_current: &'a dyn Fn() -> bool,
+}
+
+pub(crate) fn add_diary_copy(
+    value: &str,
+    group: u64,
+    automatic: bool,
+    cfg: &Config,
+    still_current: &dyn Fn() -> bool,
+) -> Result<String> {
     let source = std::env::var("LAYOUT_SWITCHER_EDITOR").map_err(|_| "Неизвестный редактор.")?;
     let row = journal::dated(value, &source, group)?;
-    command_with_line(&["diary".into(), "add".into()], Some(row), None)
+    let consent = Consent {
+        cfg,
+        automatic,
+        still_current,
+    };
+    command_with_line(
+        &["diary".into(), "add".into()],
+        Some(row),
+        None,
+        Some(consent),
+    )
 }
 
 fn records_lock(root: &Path, editor: bool) -> Result<File> {
+    private_directory(root)?;
     let lock = File::options()
         .read(true)
         .write(true)
@@ -312,7 +362,7 @@ fn records_lock(root: &Path, editor: bool) -> Result<File> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(root.join("config.lock"))
         .map_err(|_| IO)?;
-    if !lock.metadata().map_err(|_| IO)?.is_file() {
+    if !private_file(&lock.metadata().map_err(|_| IO)?) {
         return Err(IO.into());
     }
     if editor || is_history_host() {
@@ -321,13 +371,38 @@ fn records_lock(root: &Path, editor: bool) -> Result<File> {
     } else {
         lock.lock().map_err(|_| IO)?;
     }
+    // Both stdin and a competing writer can delay reaching this point.
+    private_directory(root)?;
+    private_directory(&root.join("records"))?;
     Ok(lock)
+}
+
+fn load_records(name: &str, dir: &Path, cfg: &Config) -> Result<(Option<Secret>, Secret)> {
+    let data_path = dir.join(format!("{name}.bin"));
+    let key_path = dir.join(format!("{name}.key"));
+    let key = read(&key_path, true, KEY)?;
+    let mut records = match read(&data_path, true, MAX + NONCE + TAG)? {
+        None => Secret(Vec::new()),
+        Some(cipher) => unseal(&cipher.0, key.as_ref().ok_or(BAD)?, name == "diary")?,
+    };
+    if name == "diary"
+        && let Some(kept) = journal::expire(&records, cfg)?
+    {
+        if kept.0.is_empty() {
+            fs::remove_file(&data_path).map_err(|_| IO)?;
+        } else {
+            write(&data_path, &seal(&kept, key.as_ref().ok_or(BAD)?)?, true)?;
+        }
+        records = kept;
+    }
+    Ok((key, records))
 }
 
 fn command_with_line(
     args: &[String],
     supplied: Option<Secret>,
     snapshot: Option<&history::HistorySnapshot>,
+    consent: Option<Consent<'_>>,
 ) -> Result<String> {
     let editor = supplied.is_some() || snapshot.is_some();
     let words: Vec<_> = args.iter().map(String::as_str).collect();
@@ -335,22 +410,36 @@ fn command_with_line(
         return Err("Укажите хранилище и действие.".into());
     };
     let (name, action) = (*name, *action);
-    let transfer = match (name, action, rest) {
-        (_, "enable" | "disable", []) => {
-            let enabled = (action == "enable").to_string();
-            return config::command(&["set".into(), name.into(), enabled]);
-        }
-        (_, "add" | "clear" | "status", []) | ("history", "get", [_]) => None,
-        ("diary", "password" | "unprotect", []) => None,
-        ("diary", "get", [_]) | ("diary", "list" | "find" | "rtf", _) => None,
-        ("diary", "export" | "import", [path]) => Some(Path::new(path)),
-        _ => {
-            let usage = "Укажите status, enable, disable, clear или add.";
-            return Err(format!(
-                "{usage} Для дневника также get, list, find, rtf, export и import."
-            ));
-        }
-    };
+    let transfer =
+        match (name, action, rest) {
+            (_, "enable" | "disable", []) => {
+                let enabled = (action == "enable").to_string();
+                return config::command(&["set".into(), name.into(), enabled]);
+            }
+            (_, "add" | "clear" | "status", []) | ("history", "get", [_]) => None,
+            ("diary", "reset", ["--confirm"]) => return viewer::reset(None),
+            ("diary", "reset", _) => return Err(
+                "Полный сброс удалит дневник и пароль. Подтвердите командой diary reset --confirm."
+                    .into(),
+            ),
+            ("diary", "delete", [_, "--confirm"] | [_, _, "--confirm"])
+                if !rest[..rest.len() - 1].iter().any(|d| d.starts_with("--")) =>
+            {
+                None
+            }
+            ("diary", "delete", _) => {
+                return Err("Нужны дата или период по UTC и подтверждение --confirm.".into());
+            }
+            ("diary", "password" | "unprotect", []) => None,
+            ("diary", "get", [_]) | ("diary", "list" | "find" | "rtf", _) => None,
+            ("diary", "export" | "import", [path]) => Some(Path::new(path)),
+            _ => {
+                let usage = "Укажите status, enable, disable, clear или add.";
+                return Err(format!(
+                    "{usage} Для дневника также get, list, find, rtf, export и import."
+                ));
+            }
+        };
     if unsafe { sodium_init() } < 0 {
         return Err("Не удалось запустить libsodium.".into());
     }
@@ -363,6 +452,12 @@ fn command_with_line(
             return history::volatile(&cfg, action, rest);
         }
     }
+    let root = profile()?;
+    let dir = root.join("records");
+    // Do not hold the profile lock while waiting for input or deriving keys.
+    let pending = (name == "diary" && !editor && action != "status")
+        .then(|| viewer::PendingCommand::begin(&root, action))
+        .transpose()?;
     let add = if action == "add" {
         allow_add(&Config::load()?, name)?;
         Some(match supplied {
@@ -372,20 +467,15 @@ fn command_with_line(
     } else {
         None
     };
-    let root = config::storage_dir()?;
-    let dir = root.join("records");
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&root)
-        .map_err(|_| IO)?;
-    directory(&dir)?;
     let access = (name == "diary" && !matches!(action, "add" | "status"))
-        .then(|| access::Access::prepare(&dir, action))
+        .then(|| access::Access::prepare(&dir, action, None))
         .transpose()?;
     let query = (action == "find").then(|| input(false)).transpose()?;
     let password = transfer.map(|_| input(true)).transpose()?;
     let _guard = records_lock(&root, editor)?;
+    if let Some(pending) = pending {
+        pending.verify(&root)?;
+    }
     if let Some(gate) = access
         && let Some(message) = gate.commit(&dir, action)?
     {
@@ -409,19 +499,21 @@ fn command_with_line(
         return Ok("Записи удалены.".into());
     }
     let cfg = Config::load()?;
-    let key = read(&key_path, true, KEY)?;
-    let mut records = match read(&data_path, true, MAX + NONCE + TAG)? {
-        None => Secret(Vec::new()),
-        Some(cipher) => unseal(&cipher.0, key.as_ref().ok_or(BAD)?, name == "diary")?,
-    };
+    // Both consent and exceptions can change after the editor's last check.
+    // The profile lock spans this comparison and the encrypted write.
+    if let Some(consent) = consent
+        && (consent.cfg != &cfg
+            || !cfg.enabled("diary")
+            || consent.automatic && !cfg.enabled("diary-on-copy")
+            || !(consent.still_current)())
+    {
+        return Err("Настройки дневника изменились. Запись отменена.".into());
+    }
+    let (key, mut records) = load_records(name, &dir, &cfg)?;
     if name == "diary" {
-        if let Some(kept) = journal::expire(&records, &cfg)? {
-            if kept.0.is_empty() {
-                fs::remove_file(&data_path).map_err(|_| IO)?;
-            } else {
-                write(&data_path, &seal(&kept, key.as_ref().ok_or(BAD)?)?, true)?;
-            }
-            records = kept;
+        if action == "delete" {
+            let found = journal::Matches::select(&records, &rest[..rest.len() - 1], None)?;
+            return viewer::delete(&dir, &records, &found);
         }
         if matches!(action, "list" | "get" | "find" | "rtf") {
             return journal::show(&records, action, rest, query.as_ref());
@@ -446,7 +538,8 @@ fn command_with_line(
         let count = records.0.iter().filter(|&&b| b == b'\n').count();
         return Ok(
             serde_json::json!({"enabled":cfg.enabled(name),"entries":count,
-            "automatic":false,"protected":name=="diary" && access::protected(&dir)?,"persist":name=="diary" || cfg.enabled("history-persist")})
+            "automatic":name=="diary" && cfg.enabled("diary") && cfg.enabled("diary-on-copy"),
+            "protected":name=="diary" && access::protected(&dir)?,"persist":name=="diary" || cfg.enabled("history-persist")})
             .to_string(),
         );
     }
@@ -510,5 +603,5 @@ fn command_with_line(
         key
     };
     write(&data_path, &seal(&combined, &key)?, true)?;
-    Ok("Записи сохранены. Автоматический сбор отсутствует.".into())
+    Ok("Записи сохранены.".into())
 }

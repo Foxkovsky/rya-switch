@@ -127,7 +127,7 @@ pub fn switch(lang: &str) -> bool {
 
 // An opt-in GTK module, loaded only into the exact process launched with "run".
 // It handles ordinary GtkTextView documents and opted-in visible GtkEntry fields locally. No global keyboard hooks,
-// synthetic keystrokes, automatic clipboard access, or processing of password fields.
+// synthetic keystrokes, clipboard monitoring, or processing of password fields.
 use crate::{
     actions,
     config::{self, Config},
@@ -191,6 +191,8 @@ unsafe extern "C" {
 
 #[derive(Default)]
 struct Editor {
+    copying: Option<diary_copy::Origin>,
+    copied: Option<diary_copy::Origin>,
     undo: Option<Undo>,
     double: bool,
     epoch: String,
@@ -240,6 +242,8 @@ unsafe extern "C" fn attach(_hint: P, _n: u32, values: P, _data: P) -> i32 {
                 ptr::null(),
                 0,
             );
+        } else {
+            diary_copy::install(w, state);
         }
         for (signal, handler) in [
             (c"key-press-event", key as *const ()),
@@ -515,9 +519,9 @@ unsafe extern "C" fn key(view: P, event: P, data: P) -> i32 {
                 .is_some_and(|lang| switch(if lang == "RU" { "EN" } else { "RU" }))
                 .into();
         }
-        "diary-add" if exclusion.is_some() => return 0,
-        "diary-add" | "copy-convert" | "copy-translit" | "paste-plain" | "history-add"
-        | "history-pick" => {
+        "diary-add" | "diary-clipboard" if exclusion.is_some() => return 0,
+        "diary-add" | "diary-clipboard" | "copy-convert" | "copy-translit" | "paste-plain"
+        | "history-add" | "history-pick" => {
             return clipboard(view, ed, action, &epoch, &cfg);
         }
         "accept-rule" | "reject-rule" => {

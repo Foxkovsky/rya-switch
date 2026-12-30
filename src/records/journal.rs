@@ -4,7 +4,7 @@ use super::*;
 use std::fmt::Write as _;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn now() -> Result<u64> {
+pub(super) fn now() -> Result<u64> {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -87,6 +87,17 @@ pub(super) fn expire(data: &Secret, cfg: &Config) -> Result<Option<Secret>> {
     without_expired(data, now()?.saturating_sub(days * 86400))
 }
 
+pub(super) fn next_expiry(data: &Secret, cfg: &Config) -> Result<Option<u64>> {
+    let days = cfg.get("diary-days").parse::<u64>().map_err(|_| BAD)?;
+    let mut first = None;
+    for line in std::str::from_utf8(&data.0).map_err(|_| BAD)?.lines() {
+        if let Some(t) = decode(line)?.time {
+            first = Some(first.map_or(t, |a: u64| a.min(t)));
+        }
+    }
+    Ok(first.map(|t| t + days * 86400))
+}
+
 fn date(ts: u64) -> Result<String> {
     let time = libc::time_t::try_from(ts).map_err(|_| BAD)?;
     let mut parts = std::mem::MaybeUninit::uninit();
@@ -109,7 +120,15 @@ fn date(ts: u64) -> Result<String> {
 }
 
 fn is_date(s: &str) -> bool {
-    if s.len() != 10 || !s.is_ascii() || &s[4..5] != "-" || &s[7..8] != "-" {
+    if s.len() != 10
+        || !s.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 4 | 7) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+    {
         return false;
     }
     let (Ok(y), Ok(m), Ok(d)) = (
@@ -163,19 +182,157 @@ fn rtf_line(out: &mut String, line: &str) {
     out.push_str("\\par\n");
 }
 
+// Each match points into a single decrypted snapshot. Never identify records
+// by text alone: an adjacent day can contain exactly the same line.
+pub(super) struct Matches {
+    rows: Vec<(usize, std::ops::Range<usize>)>,
+    pub(super) period: Option<(String, String)>,
+}
+
+fn period<'a>(dates: &[&'a str]) -> Result<Option<(&'a str, &'a str)>> {
+    match dates {
+        [] => Ok(None),
+        [a] if is_date(a) => Ok(Some((*a, *a))),
+        [a, b] if is_date(a) && is_date(b) && a <= b => Ok(Some((*a, *b))),
+        _ => Err("Укажите одну дату или период в формате ГГГГ-ММ-ДД, по UTC.".into()),
+    }
+}
+
+impl Matches {
+    pub(super) fn select(data: &Secret, args: &[&str], query: Option<&str>) -> Result<Self> {
+        let dates = args
+            .iter()
+            .copied()
+            .filter(|s| !s.starts_with("--"))
+            .collect::<Vec<_>>();
+        let range = period(&dates)?;
+        if args.iter().any(|a| {
+            a.starts_with("--")
+                && *a != "--oldest"
+                && !(query.is_some() && matches!(*a, "--case" | "--word"))
+        }) {
+            return Err("Неизвестный параметр дневника.".into());
+        }
+        let case = args.contains(&"--case");
+        let whole = args.contains(&"--word");
+        let needle = query
+            .filter(|q| !q.is_empty())
+            .map(|q| if case { q.to_owned() } else { q.to_lowercase() });
+        let source = std::str::from_utf8(&data.0).map_err(|_| BAD)?;
+        let mut rows = Vec::new();
+        let mut end = source.len();
+        for (i, line) in source.split_terminator('\n').rev().enumerate() {
+            let start = end - line.len() - 1;
+            let span = start..end;
+            end = start;
+            let row = decode(line)?;
+            if let Some((from, to)) = range {
+                let Some(time) = row.time else { continue };
+                let stamp = date(time)?;
+                if &stamp[..10] < from || &stamp[..10] > to {
+                    continue;
+                }
+            }
+            if let Some(q) = &needle {
+                let folded;
+                let text = if case {
+                    row.text
+                } else {
+                    folded = row.text.to_lowercase();
+                    &folded
+                };
+                if !matches_word(text, q, whole) {
+                    continue;
+                }
+            }
+            rows.push((i + 1, span));
+        }
+        if args.contains(&"--oldest") {
+            rows.reverse();
+        }
+        Ok(Self {
+            rows,
+            period: range.map(|(a, b)| (a.to_owned(), b.to_owned())),
+        })
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    pub(super) fn item<'a>(&self, data: &'a Secret, index: usize) -> Result<(String, &'a str)> {
+        let (n, span) = self.rows.get(index).ok_or("Такой записи нет.")?;
+        let line = std::str::from_utf8(&data.0[span.start..span.end - 1]).map_err(|_| BAD)?;
+        let row = decode(line)?;
+        let stamp = row
+            .time
+            .map(date)
+            .transpose()?
+            .unwrap_or_else(|| "без даты".into());
+        Ok((
+            format!("{n}  {stamp}  {}  {}", row.app, row.group),
+            row.text,
+        ))
+    }
+
+    pub(super) fn render(&self, data: &Secret, rtf: bool) -> Result<String> {
+        let mut output = String::new();
+        if rtf {
+            output.push_str("{\\rtf1\\ansi\\uc1\n");
+        }
+        for i in 0..self.count() {
+            let (meta, text) = self.item(data, i)?;
+            if rtf {
+                rtf_line(&mut output, &format!("{meta}  {text}"));
+            } else {
+                writeln!(output, "{meta}  {text}").unwrap();
+            }
+        }
+        if rtf {
+            output.push('}');
+        } else {
+            output.pop();
+        }
+        Ok(output)
+    }
+
+    pub(super) fn export(&self, data: &Secret, path: &Path) -> Result<String> {
+        let output = Secret(self.render(data, true)?.into_bytes());
+        write(path, &output.0, false)?;
+        Ok("Открытый текст записан в новый файл RTF.".into())
+    }
+
+    pub(super) fn without_matches(&self, data: &Secret) -> Result<Secret> {
+        if self.period.is_none() {
+            return Err("Для удаления выберите дату или период.".into());
+        }
+        let mut kept = Secret(Vec::with_capacity(data.0.len()));
+        let mut offset = 0;
+        // Walk from the beginning of the file, regardless of display order.
+        let reverse = self.rows.len() >= 2 && self.rows[0].0 < self.rows[1].0;
+        for i in 0..self.count() {
+            let span = &self.rows[if reverse { self.count() - i - 1 } else { i }].1;
+            kept.0.extend_from_slice(&data.0[offset..span.start]);
+            offset = span.end;
+        }
+        kept.0.extend_from_slice(&data.0[offset..]);
+        Ok(kept)
+    }
+}
+
 pub(super) fn show(
     data: &Secret,
     action: &str,
     rest: &[&str],
     query: Option<&Secret>,
 ) -> Result<String> {
-    let source = std::str::from_utf8(&data.0).map_err(|_| BAD)?;
     if let ("get", [n]) = (action, rest) {
         let index = n
             .parse::<usize>()
             .ok()
             .and_then(|i| i.checked_sub(1))
             .ok_or("Укажите номер записи от 1.")?;
+        let source = std::str::from_utf8(&data.0).map_err(|_| BAD)?;
         let line = source
             .split_terminator('\n')
             .rev()
@@ -191,88 +348,19 @@ pub(super) fn show(
     } else {
         (None, rest)
     };
-    let dates = args
-        .iter()
-        .copied()
-        .filter(|s| !s.starts_with("--"))
-        .collect::<Vec<_>>();
-    let period = match dates.as_slice() {
-        [] => None,
-        [a] if is_date(a) => Some((*a, *a)),
-        [a, b] if is_date(a) && is_date(b) && a <= b => Some((*a, *b)),
-        _ => return Err("Укажите одну дату или период в формате ГГГГ-ММ-ДД, по UTC.".into()),
-    };
-    if args.iter().any(|a| {
-        a.starts_with("--")
-            && *a != "--oldest"
-            && !(action == "find" && matches!(*a, "--case" | "--word"))
-    }) {
-        return Err("Неизвестный параметр дневника.".into());
-    }
-    let normalize = |s: &str| {
-        if args.contains(&"--case") {
-            s.to_owned()
-        } else {
-            s.to_lowercase()
-        }
-    };
-    let needle = query
-        .map(|q| {
-            std::str::from_utf8(&q.0)
-                .map(|s| normalize(s.trim_end_matches('\n')))
+    let query = query
+        .map(|s| {
+            std::str::from_utf8(&s.0)
+                .map(|s| s.trim_end_matches('\n'))
                 .map_err(|_| BAD)
         })
         .transpose()?;
-    let mut rows = source
-        .split_terminator('\n')
-        .rev()
-        .enumerate()
-        .collect::<Vec<_>>();
-    if args.contains(&"--oldest") {
-        rows.reverse();
-    }
-    let mut output = String::new();
-    if file.is_some() {
-        output.push_str("{\\rtf1\\ansi\\uc1\n");
-    }
-    for (i, line) in rows {
-        let row = decode(line)?;
-        let stamp = row
-            .time
-            .map(date)
-            .transpose()?
-            .unwrap_or_else(|| "без даты".into());
-        if let Some((from, to)) = period
-            && (row.time.is_none() || &stamp[..10] < from || &stamp[..10] > to)
-        {
-            continue;
-        }
-        if let Some(q) = &needle
-            && !matches_word(&normalize(row.text), q, args.contains(&"--word"))
-        {
-            continue;
-        }
-        let entry = format!(
-            "{}  {}  {}  {}  {}",
-            i + 1,
-            stamp,
-            row.app,
-            row.group,
-            row.text
-        );
-        if file.is_some() {
-            rtf_line(&mut output, &entry);
-        } else {
-            writeln!(output, "{entry}").unwrap();
-        }
-    }
+    let found = Matches::select(data, args, query)?;
     if let Some(path) = file {
-        output.push('}');
-        write(path, &Secret(output.into_bytes()).0, false)?;
-        return Ok("Открытый текст записан в новый файл RTF.".into());
+        found.export(data, path)
+    } else {
+        found.render(data, false)
     }
-    output.pop();
-    Ok(output)
 }
 
 #[cfg(test)]

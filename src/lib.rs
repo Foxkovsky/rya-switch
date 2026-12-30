@@ -21,6 +21,7 @@ use std::process::{Command, ExitCode};
 const HELP: &str = r#"Layout Switcher · RU ↔ EN
 
   layout-switcher [show | settings | search]    Открыть окно, настройки или поиск
+  layout-switcher share                       Поделиться публичной ссылкой через почтовую программу
   layout-switcher start | status | pause | resume | stop
   layout-switcher start --headless             В графической сессии без окна и трея
   layout-switcher doctor                       Диагностика профиля и сессии
@@ -42,6 +43,9 @@ const HELP: &str = r#"Layout Switcher · RU ↔ EN
   layout-switcher list СПИСОК | put СПИСОК КЛЮЧ ЗНАЧЕНИЕ | remove СПИСОК КЛЮЧ
   layout-switcher export ФАЙЛ | import ФАЙЛ     Перенести профиль
   layout-switcher diary|history status|enable|disable|clear|add
+  layout-switcher diary view                    Открыть просмотр дневника
+  layout-switcher diary delete ДАТА [ДАТА] --confirm  Удалить период по UTC
+  layout-switcher diary reset --confirm         Удалить записи и защиту дневника без восстановления
   layout-switcher history get НОМЕР             Вывести выбранную запись, 1 — последняя
   layout-switcher diary password|unprotect      Пароль через stdin, при смене сначала старый
   layout-switcher diary get НОМЕР | list [ДАТА [ДАТА]] [--oldest]
@@ -55,7 +59,7 @@ const HELP: &str = r#"Layout Switcher · RU ↔ EN
 Действия hotkeys
   convert, undo, case, translit, words, switch, expand, pause, search,
   accept-rule, reject-rule, copy-convert, copy-translit, paste-plain,
-  maximize, minimize, history-add, history-pick, diary-add
+  maximize, minimize, history-add, history-pick, diary-add, diary-clipboard
 Пример    layout-switcher put hotkeys convert '<Control>j'
 Команда shortcuts добавляет сочетания Ctrl+Alt+Shift с J для convert, K для undo и L для switch.
 Уже назначенные команды сохраняют свои клавиши. При конфликте с другим
@@ -82,6 +86,10 @@ pub fn run() -> ExitCode {
             ("--help" | "-h" | "help", []) => Ok(HELP.into()),
             ("--version" | "-V", []) => {
                 Ok(format!("Layout Switcher {}", env!("CARGO_PKG_VERSION")))
+            }
+            ("diary", [action]) if action == "view" => {
+                error_code = 3;
+                ipc::start("diary-view")
             }
             ("history" | "diary", _) => records::command(&args),
             ("keys", []) => Ok(config::options()
@@ -157,7 +165,7 @@ pub fn run() -> ExitCode {
                 error_code = 3;
                 desktop::serve().map(|_| String::new())
             }
-            ("show" | "settings" | "start" | "--autostart" | "search", []) => {
+            ("show" | "settings" | "start" | "--autostart" | "search" | "share", []) => {
                 error_code = 3;
                 ipc::start(if cmd == "--autostart" { "start" } else { cmd })
             }

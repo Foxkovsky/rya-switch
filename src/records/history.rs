@@ -155,11 +155,7 @@ fn disk_revision(dir: &Path) -> Result<String> {
     let mut version = String::new();
     for path in ["history.key", "history.bin"] {
         match dir.join(path).symlink_metadata() {
-            Ok(meta)
-                if meta.is_file()
-                    && meta.mode() & 0o077 == 0
-                    && meta.uid() == unsafe { libc::geteuid() } =>
-            {
+            Ok(meta) if private_file(&meta) => {
                 version.push_str(&format!(
                     "{}/{}/{}/{}/",
                     meta.dev(),
@@ -205,7 +201,7 @@ impl HistorySnapshot {
 
     pub(crate) fn check(&self) -> Result<()> {
         let current = if self.persist {
-            let root = config::storage_dir()?;
+            let root = profile()?;
             let _guard = records_lock(&root, true)?;
             allow_add(&Config::load()?, "history")?;
             disk_revision(&root.join("records"))?
@@ -225,11 +221,10 @@ pub(crate) fn history_snapshot(persist: bool) -> Result<HistorySnapshot> {
         return Err(IO.into());
     }
     if persist {
-        let root = config::storage_dir()?;
+        let root = profile()?;
         let _guard = records_lock(&root, true)?;
         allow_add(&Config::load()?, "history")?;
         let dir = root.join("records");
-        directory(&dir)?;
         let revision = disk_revision(&dir)?;
         let data = match read(&dir.join("history.bin"), true, MAX + NONCE + TAG)? {
             Some(cipher) => {

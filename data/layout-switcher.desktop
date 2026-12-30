@@ -10,3 +10,9 @@ Terminal=false
 StartupNotify=false
 Categories=Settings;Accessibility;
 Keywords=раскладка;клавиатура;язык;RU;EN;
+Actions=Share;
+
+[Desktop Action Share]
+Name=Share Layout Switcher
+Name[ru]=Поделиться приложением
+Exec=layout-switcher share

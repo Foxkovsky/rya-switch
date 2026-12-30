@@ -73,7 +73,8 @@ def desktop(folder, binary):
     quoted = escaped.replace("\\", "\\\\").replace("%", "%%")
     template = (folder / DESKTOP).read_text()
     require(template.count("Exec=layout-switcher show\n") == 1, "Неверный шаблон меню")
-    return template.replace("Exec=layout-switcher show\n", f'Exec="{quoted}" show\n')
+    # Older installs have no Share action. Keep ownership checks compatible.
+    return template.replace("Exec=layout-switcher ", f'Exec="{quoted}" ')
 
 
 def cli(binary, *args):

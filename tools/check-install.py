@@ -176,6 +176,11 @@ def exercise(env, current, previous, gui):
         print(f"Регистрация и восстановление {len(icons)} значков hicolor, защита чужих файлов — успешно")
     check(run(cli, "--version") == "Layout Switcher " + expected_version, "Старая версия")
     run("desktop-file-validate", menu)
+    if "[Desktop Action Share]" in (current / DESKTOP).read_text():
+        check("Actions=Share;" in menu.read_text() and "[Desktop Action Share]" in menu.read_text()
+              and sum(line.startswith('Exec="') and line.endswith('" share') and str(lib / NAME) in line
+                      for line in menu.read_text().splitlines()) == 1, "Не подключено действие Share")
+        check(run(cli, "get", "diary-on-copy") == "false", "Запись при копировании включилась сама")
     check((profile / "config.json").read_bytes() == before and login.is_file(),
           "Обновление изменило профиль")
     check(run(cli, "status") == "Остановлен", "Старый процесс остался после обновления")

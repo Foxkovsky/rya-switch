@@ -185,10 +185,35 @@ fn only_explicit_user_choice_changes_autostart() {
 }
 
 #[test]
+fn copying_requires_fresh_consent_after_disabling_or_resetting_the_diary() {
+    let p = Profile::new();
+    p.fail(&["set", "diary-on-copy", "true"]);
+    for stop in [["diary", "disable"], ["reset", "diary"]] {
+        p.ok(&["diary", "enable"]);
+        assert_eq!(p.ok(&["get", "diary-on-copy"]), "false");
+        p.ok(&["set", "diary-on-copy", "true"]);
+        assert_eq!(p.ok(&["get", "diary-on-copy"]), "true");
+        for (name, enabled) in [("diary", true), ("history", false)] {
+            let status: Value = serde_json::from_str(&p.ok(&[name, "status"])).unwrap();
+            assert_eq!(status["automatic"], enabled);
+        }
+        p.ok(&stop);
+        assert_eq!(p.ok(&["get", "diary-on-copy"]), "false");
+        assert_eq!(p.ok(&["get", "diary"]), "false");
+    }
+}
+
+#[test]
 fn import_validates_before_replacing_profile_and_preserves_local_choices() {
     let from = Profile::new();
     let to = Profile::new();
-    for key in ["autostart", "history", "history-persist", "diary"] {
+    for key in [
+        "autostart",
+        "history",
+        "history-persist",
+        "diary",
+        "diary-on-copy",
+    ] {
         from.ok(&["set", key, "true"]);
     }
     from.ok(&["set", "indicator", "flags"]);
@@ -209,7 +234,13 @@ fn import_validates_before_replacing_profile_and_preserves_local_choices() {
     for list in ["rules", "exceptions", "expansions"] {
         assert_eq!(from.ok(&["list", list]), to.ok(&["list", list]));
     }
-    for key in ["autostart", "history", "history-persist", "diary"] {
+    for key in [
+        "autostart",
+        "history",
+        "history-persist",
+        "diary",
+        "diary-on-copy",
+    ] {
         assert!(portable["config"]["options"].get(key).is_none());
         assert_eq!(to.ok(&["get", key]), "false");
     }

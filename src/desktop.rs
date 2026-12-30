@@ -1,5 +1,7 @@
 //! GTK and the command socket share one event loop. No user text is persisted here.
 #![allow(unsafe_op_in_unsafe_fn)]
+mod diary;
+mod share;
 mod view;
 use crate::{
     actions,
@@ -138,7 +140,7 @@ impl Desktop {
                         .into()
                 }
                 "show" | "settings" | "start" | "status" | "pause" | "resume" | "stop"
-                | "search" | "toggle-pause" => {
+                | "search" | "share" | "diary-view" | "toggle-pause" => {
                     self.dispatch(&cmd);
                     if self.quitting {
                         "Остановлен".to_string()
@@ -303,7 +305,11 @@ impl Desktop {
         }
         .to_owned();
         if self.cfg.enabled("diary") {
-            state.push_str("\nДневник включён");
+            state.push_str(if self.cfg.enabled("diary-on-copy") {
+                "\nДневник при копировании"
+            } else {
+                "\nДневник вручную"
+            });
         }
         if self.cfg.enabled("history") {
             state.push_str(if self.cfg.enabled("history-persist") {
@@ -424,6 +430,15 @@ impl Desktop {
         match cmd {
             "status" | "start" => self.reload(),
             "show" => v.show("home"),
+            "diary-view" => diary::show(v.window),
+            "share" => {
+                v.show("profile");
+                share::show(v.window);
+            }
+            _ if cmd.starts_with("draft/") => {
+                let link = cmd["draft/".len()..].to_owned();
+                self.worker(move || actions::draft(&link))?;
+            }
             "shortcuts" => {
                 self.save(&["shortcuts"])?;
                 select(self.view.list, "hotkeys");
@@ -555,7 +570,8 @@ impl Desktop {
             }
             "clear" => write(v.query, ""),
             _ if cmd.starts_with("submit/") => {
-                if self.paused
+                if self.quitting
+                    || self.paused
                     || self
                         .cfg
                         .lists
@@ -571,13 +587,19 @@ impl Desktop {
                 if site != v.field("search-site") {
                     return Err("Подтвердите сайт галочкой рядом с полем.".into());
                 }
-                if gtk_widget_get_mapped(v.query) == 0
-                    || cmd != confirmed_command(&q, &site, self.cfg.get("search-engine"))
+                if cmd != confirmed_command(&q, &site, self.cfg.get("search-engine"))
                     || Config::load()? != self.cfg
                 {
                     return Err("Данные изменились. Проверьте запрос и повторите отправку.".into());
                 }
                 actions::search_text(&q, &site)?;
+                // The window can stay mapped while another application takes focus
+                // between the GTK click and this turn of the command queue.
+                if !search_focused(v.query) {
+                    return Err(
+                        "Поиск потерял фокус. Проверьте запрос и повторите отправку.".into(),
+                    );
+                }
                 let cfg = self.cfg.clone();
                 self.worker(move || actions::search(&cfg, &q, &site))?;
             }

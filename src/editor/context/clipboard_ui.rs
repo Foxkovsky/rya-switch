@@ -26,7 +26,7 @@ const CANCEL: i32 = -6;
 const ACCEPT: i32 = -3;
 const CLEAR: i32 = 1;
 
-struct Dialog {
+pub(super) struct Dialog {
     widget: P,
     body: P,
 }
@@ -99,7 +99,7 @@ pub(super) unsafe fn preview(target: &Target, value: &str) {
     dialog.run();
 }
 
-unsafe fn selection(target: &Target) -> Option<String> {
+pub(super) unsafe fn selection(target: &Target) -> Option<String> {
     let (mut a, mut z) = (Iter::default(), Iter::default());
     if gtk_text_buffer_get_selection_bounds(target.buf, &mut a, &mut z) == 0 || !editable(&a, &z) {
         return None;
@@ -247,7 +247,7 @@ pub(super) unsafe fn history(target: &Target, action: &str) {
 }
 
 // An opaque value attached to the top-level widget, never its title, PID or address.
-unsafe fn group(win: P) -> u64 {
+pub(super) unsafe fn group(win: P) -> u64 {
     unsafe extern "C" fn free(raw: P) {
         drop(Box::from_raw(raw.cast::<u64>()));
     }
@@ -260,6 +260,56 @@ unsafe fn group(win: P) -> u64 {
         std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u64);
     g_object_set_data_full(win, key, Box::into_raw(Box::new(id)).cast(), free);
     id
+}
+
+pub(super) fn meets_threshold(cfg: &Config, value: &str) -> bool {
+    let n = cfg
+        .get("diary-words")
+        .parse::<usize>()
+        .unwrap_or(usize::MAX);
+    !value.chars().any(char::is_control)
+        && value
+            .split_whitespace()
+            .filter(|w| w.chars().any(char::is_alphanumeric))
+            .count()
+            >= n
+}
+
+// A disable followed by a re-enable restores the same option values, but
+// an atomic profile save invalidates the previously cached Config instance.
+pub(super) fn same_revision(target: &Target) -> bool {
+    preferences().is_some_and(|cfg| ptr::eq(cfg.as_ref(), target.cfg))
+}
+
+pub(super) unsafe fn confirm_diary(
+    target: &Target,
+    title: &str,
+    value: &str,
+    still_valid: impl FnOnce() -> bool,
+) -> Option<Dialog> {
+    let win = target.win?;
+    let original = text(gtk_window_get_title(win));
+    let mut watch = diary_copy::SelectionWatch::new(target.buf);
+    watch.during_dialog(target.view);
+    let dialog = Dialog::new(
+        target,
+        title,
+        &format!(
+            "Сохранить выделенный текст на этом компьютере? Срок хранения — {} дн. Не добавляйте пароли и другие секреты.",
+            target.cfg.get("diary-days")
+        ),
+        Some("Добавить"),
+    );
+    (dialog.run() == ACCEPT
+        && watch.unchanged()
+        && current(target, &original, &dialog)
+        && same_revision(target)
+        && still_valid()
+        && watch.unchanged()
+        && current(target, &original, &dialog)
+        && same_revision(target)
+        && selection(target).as_deref() == Some(value))
+    .then_some(dialog)
 }
 
 pub(super) unsafe fn diary(target: &Target) {
@@ -275,41 +325,21 @@ pub(super) unsafe fn diary(target: &Target) {
         tip(target.view, "Выделите одну строку до 1024 символов.");
         return;
     };
-    let n = target
-        .cfg
-        .get("diary-words")
-        .parse::<usize>()
-        .unwrap_or(usize::MAX);
-    if value
-        .split_whitespace()
-        .filter(|w| w.chars().any(char::is_alphanumeric))
-        .count()
-        < n
-        || value.chars().any(char::is_control)
-    {
+    if !meets_threshold(target.cfg, &value) {
+        let n = target.cfg.get("diary-words");
         tip(
             target.view,
             &format!("Выделите одну строку. Минимум слов — {n}."),
         );
         return;
     }
-    let title = text(gtk_window_get_title(win));
-    let dialog = Dialog::new(
-        target,
-        "Добавить выделение в дневник?",
-        &format!(
-            "Сохранить выделенный текст на этом компьютере? Срок хранения — {} дн. Не добавляйте пароли и другие секреты.",
-            target.cfg.get("diary-days")
-        ),
-        Some("Добавить"),
-    );
-    if dialog.run() != ACCEPT
-        || !current(target, &title, &dialog)
-        || selection(target).as_deref() != Some(&value)
-    {
+    let Some(dialog) = confirm_diary(target, "Добавить выделение в дневник?", &value, || true)
+    else {
         return;
-    }
-    let result = records::add_diary(&value, group(win));
+    };
+    let result = records::add_diary_copy(&value, group(win), false, target.cfg, &|| {
+        same_revision(target)
+    });
     drop(dialog);
     if gtk_widget_get_toplevel(target.view) == win {
         tip(
