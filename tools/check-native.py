@@ -1,7 +1,7 @@
 """Run real clients on native Cinnamon Wayland in a disposable Mint 27 KVM guest.
 
 Use trusted local inputs: a bootable kernel matching uname -r and a directory
-unpacked from a Layout Switcher tar.gz. Neither file is executed by the host.
+unpacked from a RЯ Switch tar.gz. Neither file is executed by the host.
 For IBus, add --system-input xed --system-input chromium, etc. Each selected
 client gets its own boot. Qt uses the IBus plugin with PyQt5 or PySide6.
 """
@@ -45,7 +45,7 @@ def press(vm, name):
 def edge(vm, code, down):
     # Synthetic key positions only. No shell, text, file access or host input channel.
     names = {9: "esc", 10: "1", 11: "2", 12: "3", 13: "4", 22: "backspace", 23: "tab", 37: "ctrl",
-             48: "apostrophe", 50: "shift", 64: "alt", 65: "spc", 113: "left", 115: "end"}
+             48: "apostrophe", 50: "shift", 59: "comma", 64: "alt", 65: "spc", 113: "left", 115: "end"}
     for offset, row in [(24, "qwertyuiop"), (38, "asdfghjkl"), (52, "zxcvbnm")]:
         names.update(enumerate(row, offset))
     event = {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": names[code]}}}

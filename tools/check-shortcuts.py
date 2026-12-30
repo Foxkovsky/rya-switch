@@ -71,7 +71,7 @@ static int tick(P unused) {
     Form f={0};
     for(L *i=windows; i; i=i->next) {
         P w=i->data;
-        if(eq(gtk_window_get_title(w),"Layout Switcher") && gtk_window_is_active(w)) visit(w,&f);
+        if(eq(gtk_window_get_title(w),"RЯ Switch") && gtk_window_is_active(w)) visit(w,&f);
     }
     g_list_free(windows);
     char cmd[128];
@@ -232,7 +232,7 @@ def check(binary, env, gui):
                input=PROBE, check=True, text=True, timeout=10)
         with desk["process"]([binary, "--serve"], env=dict(env, GTK_MODULES=str(module)),
                              text=True, stdin=sp.PIPE, stdout=sp.PIPE) as server:
-            wait(lambda: f"PID {server.pid}" in cli("status"), "Запуск Layout Switcher")
+            wait(lambda: f"PID {server.pid}" in cli("status"), "Запуск RЯ Switch")
             scenario(server)
             cli("stop")
             need(server.wait(timeout=5) == 0, "Ошибка при выходе")

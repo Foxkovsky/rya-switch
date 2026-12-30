@@ -36,7 +36,11 @@ def window_icon(pid):
         windows = [connection.create_resource_object("window", xid) for xid in clients.value]
         [window] = [w for w in windows if property_data(w, "_NET_WM_PID") == [pid]]
         identity = window.get_wm_class()
-        require(window.get_wm_name() == "Layout Switcher", f"WM_NAME {window.get_wm_name()!r}")
+        # ICCCM WM_NAME can be COMPOUND_TEXT for Cyrillic. Check the UTF-8
+        # title used by modern X11 task lists and window switchers.
+        title = window.get_full_property(connection.intern_atom("_NET_WM_NAME"),
+                                         connection.intern_atom("UTF8_STRING"))
+        require(title and title.value.decode("utf-8") == "RЯ Switch", "Неверный _NET_WM_NAME")
         require(identity == ("layout-switcher", "layout-switcher"), f"WM_CLASS {identity}")
         values = property_data(window, "_NET_WM_ICON")
         sizes, start = [], 0

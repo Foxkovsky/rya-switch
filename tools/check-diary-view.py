@@ -16,7 +16,7 @@ import time
 
 qa = runpy.run_path(str(Path(__file__).with_name("check-editor.py")))
 need, wait = qa["require"], qa["wait_until"]
-TITLE = "Layout Switcher · Дневник"
+TITLE = "RЯ Switch · Дневник"
 PASSWORD = "synthetic2026"
 ITEMS = ["Yesterday", "Alpha note", "alpha bonus", "alphabet"]
 # The observer reports only coordinates and fixed IDs. It never reads an
@@ -83,7 +83,7 @@ static int tick(P unused) {
     for(L *i=windows;i;i=i->next) {
         P w=i->data;
         S name=gtk_window_get_title(w);
-        if (!name || strcmp(name,"Layout Switcher · Дневник") || !gtk_window_is_active(w)) continue;
+        if (!name || strcmp(name,"RЯ Switch · Дневник") || !gtk_window_is_active(w)) continue;
         int x,y;
         if (!gdk_window_get_origin(gtk_widget_get_window(w),&x,&y)) continue;
         observe(w,w,x,y);

@@ -1,4 +1,4 @@
-"""Установка Layout Switcher для текущего пользователя без sudo."""
+"""Установка RЯ Switch для текущего пользователя без sudo."""
 import argparse
 import fcntl
 import hashlib
@@ -14,6 +14,8 @@ import time
 
 
 NAME = "layout-switcher"
+BRAND = "RЯ Switch"
+LEGACY_BRAND = "Layout Switcher"
 DESKTOP = NAME + ".desktop"
 MANIFEST = "build.json"
 BASE = (NAME, "liblayout_switcher.so", DESKTOP, "install.py", "install.md")
@@ -202,9 +204,12 @@ def detach_clients(home, data, lib):
             config = json.loads(registration.read_bytes())
         except (ValueError, UnicodeError):
             config = None
-        if config == {"name": "org.layout_switcher.firefox", "description": "Layout Switcher",
-                      "type": "stdio", "path": str(lib / NAME),
-                      "allowed_extensions": ["layout-switcher@layout-switcher.local"]}:
+        # A previous installation can leave its original native-host label.
+        # Require the exact same executable, extension and complete key set.
+        expected = {"name": "org.layout_switcher.firefox", "type": "stdio",
+                    "path": str(lib / NAME),
+                    "allowed_extensions": ["layout-switcher@layout-switcher.local"]}
+        if any(config == dict(expected, description=name) for name in (BRAND, LEGACY_BRAND)):
             registration.unlink()
     parent = data / NAME / "code-extensions"
     link = parent / "code"
@@ -236,11 +241,11 @@ def apply(action, home, lib):
         require(lib.exists() and menu.read_text() == desktop(lib, lib / NAME),
                 f"Существующий пункт меню не принадлежит установщику — {menu}")
     if action == "install":
-        require(cli(PACKAGE / NAME, "--version") == "Layout Switcher " + info["version"],
+        require(cli(PACKAGE / NAME, "--version") == BRAND + " " + info["version"],
                 "Версия программы не соответствует пакету")
         require(not owned or info["format"] >= 3, "Сначала удалите более новую версию")
         install(lib, link, menu, FORMATS[info["format"]], icons)
-        print(f"Установлен Layout Switcher {info['version']} ({info['commit'][:12]})")
+        print(f"Установлен {BRAND} {info['version']} ({info['commit'][:12]})")
         print(f"Команда запуска — {link} show")
         return
     if not lib.exists() and action == "uninstall":

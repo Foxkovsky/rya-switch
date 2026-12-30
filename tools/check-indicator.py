@@ -20,7 +20,7 @@ apps = runpy.run_path(str(Path(__file__).with_name("check-apps.py")))
 qa = apps["X"]
 need = qa["require"]
 wait = qa["wait_until"]
-TITLE = "Layout Switcher · Индикатор"
+TITLE = "RЯ Switch · Индикатор"
 
 
 def exercise(d, k, service, target, cli):

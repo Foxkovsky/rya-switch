@@ -153,7 +153,7 @@ unsafe fn page(stack: P, id: &CStr) -> P {
 impl Window {
     unsafe fn new(parent: P) -> Self {
         let window = gtk_window_new(0);
-        gtk_window_set_title(window, c"Layout Switcher · Дневник".as_ptr());
+        gtk_window_set_title(window, c"RЯ Switch · Дневник".as_ptr());
         gtk_window_set_default_size(window, 820, 536);
         gtk_window_set_transient_for(window, parent);
         gtk_window_set_destroy_with_parent(window, 1);

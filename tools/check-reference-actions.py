@@ -163,7 +163,7 @@ def fixture():
             f"Неверный дисплей {backend}")
     with ExitStack() as stack:
         source = desk["cinnamon_source"] if args.cinnamon else x11_source(stack)
-        window = Gtk.Window(title="Layout Switcher · Probe 45")
+        window = Gtk.Window(title="RЯ Switch · Probe 45")
         stack.callback(window.destroy)
         view = Gtk.TextView()
         window.add(view)

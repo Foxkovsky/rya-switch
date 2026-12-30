@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const HOST: &str = "org.layout_switcher.firefox";
@@ -44,7 +44,7 @@ pub fn open(app: &str, paths: &[String]) -> Result<String, String> {
                 .args([
                     "--new-window",
                     "--title",
-                    "Layout Switcher · Bash",
+                    "RЯ Switch · Bash",
                     "--",
                     "/usr/bin/env",
                     "-u",
@@ -112,6 +112,22 @@ pub fn open(app: &str, paths: &[String]) -> Result<String, String> {
     Err(child.exec().to_string())
 }
 
+const FIREFOX_TITLE: &str = "RЯ Switch";
+
+fn firefox_manifest(binary: &Path, title: &str) -> String {
+    json!({"name":HOST,"description":title,"type":"stdio",
+           "path":binary,"allowed_extensions":[ADDON]})
+    .to_string()
+}
+
+fn own_manifest(contents: &str, binary: &Path) -> bool {
+    // Keep an existing registration after the rename. Its executable and
+    // allowed extension must still match our exact, unmodified manifest.
+    [FIREFOX_TITLE, "Layout Switcher"]
+        .iter()
+        .any(|title| contents == firefox_manifest(binary, title))
+}
+
 pub fn firefox(action: &str) -> Result<String, String> {
     let folder = home()?.join(".mozilla");
     if !folder.is_dir() {
@@ -119,13 +135,11 @@ pub fn firefox(action: &str) -> Result<String, String> {
     }
     let hosts = folder.join("native-messaging-hosts");
     let path = hosts.join(format!("{HOST}.json"));
-    let manifest = json!({"name":HOST,"description":"Layout Switcher","type":"stdio",
-                          "path":executable()?,"allowed_extensions":[ADDON]})
-    .to_string();
+    let binary = executable()?;
     let exists = path.try_exists().map_err(|e| e.to_string())?;
     if hosts.is_symlink()
         || path.is_symlink()
-        || (exists && fs::read_to_string(&path).ok().as_ref() != Some(&manifest))
+        || (exists && !fs::read_to_string(&path).is_ok_and(|text| own_manifest(&text, &binary)))
     {
         return Err(format!(
             "Обнаружена чужая регистрация или ссылка. Проверьте {}",
@@ -143,7 +157,7 @@ pub fn firefox(action: &str) -> Result<String, String> {
                     .mode(0o600)
                     .open(&path)
                     .map_err(|e| e.to_string())?;
-                file.write_all(manifest.as_bytes())
+                file.write_all(firefox_manifest(&binary, FIREFOX_TITLE).as_bytes())
                     .map_err(|e| e.to_string())?;
             }
             Ok(format!(
@@ -204,6 +218,30 @@ pub fn reply() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn firefox_accepts_only_the_same_registration_across_a_rename() {
+        let binary = Path::new("/opt/layout-switcher");
+        let legacy = json!({"name":"org.layout_switcher.firefox","description":"Layout Switcher",
+                            "type":"stdio","path":binary,
+                            "allowed_extensions":["layout-switcher@layout-switcher.local"]})
+        .to_string();
+        assert!(own_manifest(&legacy, binary));
+        assert!(own_manifest(
+            &legacy.replace("Layout Switcher", "RЯ Switch"),
+            binary
+        ));
+        assert!(!own_manifest(&legacy, Path::new("/other/layout-switcher")));
+        assert!(!own_manifest(
+            &legacy.replace(ADDON, "other@example.org"),
+            binary
+        ));
+        assert!(!own_manifest(
+            &legacy.replace("Layout Switcher", "other"),
+            binary
+        ));
+    }
+
     #[test]
     fn native_messages_require_a_complete_bounded_frame() {
         for size in [0u32, 1, 16384, 16385, u32::MAX] {

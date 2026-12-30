@@ -111,7 +111,7 @@ static int tick(P unused) {
     P main=NULL;
     for(L *i=windows; i; i=i->next) {
         P w=i->data;
-        if(eq(gtk_window_get_title(w),"Layout Switcher")) {
+        if(eq(gtk_window_get_title(w),"RЯ Switch")) {
             main=w;
             if(held || gtk_window_is_active(w)) visit(w,&f);
         }

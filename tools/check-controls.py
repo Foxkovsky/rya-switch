@@ -46,7 +46,7 @@ static int observe(P unused) {
     for(L *i=windows; i; i=i->next) {
         P w=i->data;
         S name=gtk_window_get_title(w);
-        if(!name || strcmp(name,"Layout Switcher") || !gtk_window_is_active(w)) continue;
+        if(!name || strcmp(name,"RЯ Switch") || !gtk_window_is_active(w)) continue;
         P focus=gtk_window_get_focus(w);
         if(!focus || !gtk_widget_get_mapped(focus)) continue;
         P field=focus;
@@ -116,7 +116,7 @@ def test(cli, process, fields, lists):
         if not wid.isdigit() or process.poll() is not None:
             return False
         props = sp.check_output(["xprop", "-id", wid, "_NET_WM_PID", "_NET_WM_NAME"], text=True)
-        return f" = {process.pid}\n" in props and '"Layout Switcher"' in props
+        return f" = {process.pid}\n" in props and '"RЯ Switch"' in props
 
     def key(code):
         need(active(), "Не подтверждено окно")

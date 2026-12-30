@@ -208,6 +208,45 @@ fn allowed(cfg: &Config, app: &str, auto: bool) -> bool {
     })
 }
 
+fn word_keys(word: &str) -> bool {
+    let mut english = false;
+    let mut russian = false;
+    for c in word.chars() {
+        match c {
+            'a'..='z' | 'A'..='Z' => english = true,
+            'А'..='я' | 'ё' | 'Ё' => russian = true,
+            _ if "`~[]{};:'\",.<>".contains(c) => continue,
+            _ => return false,
+        }
+    }
+    (english && !russian) || (russian && !english && word.chars().all(char::is_alphabetic))
+}
+
+fn corrected(cfg: &Config, word: &str, active: &str, auto: bool) -> Option<(String, String)> {
+    if !(1..=64).contains(&word.chars().count()) || !word_keys(word) {
+        return None;
+    }
+    // A command next to punctuation must not turn a filename or a literal
+    // comma into an arbitrary sequence of letters. Require a word or rule.
+    let has_symbols = !word.chars().all(char::is_alphabetic);
+    let (replacement, next) = actions::preview(cfg, word, active, !auto && !has_symbols);
+    // Punctuation must actually map to letters. A filename, trailing
+    // separator or a partial match is not a request to edit the document.
+    // Undo of an exact previous replacement can restore punctuation keys.
+    if replacement == word
+        || next == active
+        || !matches!(next.as_str(), "RU" | "EN")
+        || (has_symbols
+            && !replacement
+                .chars()
+                .all(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё')))
+        || actions::preview(cfg, &replacement, &next, true).0 != word
+    {
+        return None;
+    }
+    Some((replacement, next))
+}
+
 fn decide(
     r: Request,
     pending: &mut Option<(String, &'static str, Instant)>,
@@ -216,11 +255,7 @@ fn decide(
     let auto = matches!(r.op.as_str(), "space" | "begin");
     if !allowed(&cfg, &r.app, auto)
         || !matches!(r.op.as_str(), "space" | "manual" | "undo" | "begin")
-        || (r.op != "begin" && !(1..=64).contains(&r.word.chars().count()))
-        || !r
-            .word
-            .chars()
-            .all(|c| matches!(c, 'a'..='z' | 'A'..='Z' | 'а'..='я' | 'А'..='Я' | 'ё' | 'Ё'))
+        || (r.op == "begin" && !r.word.is_empty())
     {
         return None;
     }
@@ -240,13 +275,8 @@ fn decide(
     for key in ["expand", "caps-lock", "double-caps", "double-space"] {
         cfg.options.insert(key.into(), "false".into());
     }
-    let (replacement, next) = actions::preview(&cfg, &r.word, active, !auto);
-    if replacement == r.word
-        || next == active
-        || !matches!(next.as_str(), "RU" | "EN")
-        || actions::preview(&cfg, &replacement, &next, true).0 != r.word
-        || !allowed(&Config::load().ok()?, &r.app, auto)
-        || ipc::send("system-state").ok()? != snapshot
+    let (replacement, next) = corrected(&cfg, &r.word, active, auto)?;
+    if !allowed(&Config::load().ok()?, &r.app, auto) || ipc::send("system-state").ok()? != snapshot
     {
         return None;
     }
@@ -270,6 +300,60 @@ fn decide(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ibus_accepts_russian_letter_keys_and_undo_but_preserves_structured_input() {
+        let cfg = Config::default();
+        for (src, dst) in [
+            ("hf,jnftn", "работает"),
+            ("[kt,", "хлеб"),
+            ("lj;lm", "дождь"),
+            ("vj;yj", "можно"),
+            ("'nj", "это"),
+            ("crf;b", "скажи"),
+        ] {
+            assert_eq!(
+                corrected(&cfg, src, "EN", true),
+                Some((dst.into(), "RU".into())),
+                "{src}"
+            );
+            assert_eq!(
+                corrected(&cfg, dst, "RU", false),
+                Some((src.into(), "EN".into())),
+                "{dst}"
+            );
+        }
+        for value in [
+            "file.ghbdtn",
+            "git",
+            "her",
+            "ghbdtn,",
+            "ghbdtn.com",
+            "x/y",
+            "ghbdtn@site",
+            "x1",
+            "[]",
+            "тест,",
+            "ghб",
+            "hello,",
+            "don't",
+            "сфе",
+        ] {
+            assert_eq!(corrected(&cfg, value, "EN", true), None, "{value}");
+        }
+    }
+
+    #[test]
+    fn manual_command_does_not_convert_file_names_or_trailing_separators() {
+        let cfg = Config::default();
+        for input in ["file.ghbdtn", "ghbdtn,", "ghbdtn.com", "hello,"] {
+            assert!(corrected(&cfg, input, "EN", false).is_none());
+        }
+        assert_eq!(
+            corrected(&cfg, "hf,jnftn", "EN", false).unwrap().0,
+            "работает"
+        );
+    }
+
     #[test]
     fn ibus_is_local_opt_in_and_respects_unresolved_exceptions() {
         let mut cfg = Config::default();

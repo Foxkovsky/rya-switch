@@ -4,7 +4,7 @@ set +H
 unset HISTFILE WAYLAND_DEBUG
 HISTSIZE=0
 if [[ $- != *i* || ! -t 0 || ! -t 1 || $LAYOUT_SWITCHER_BIN != /* || ! -x $LAYOUT_SWITCHER_BIN ]]; then
-    printf '%s\n' 'Для интеграции нужен интерактивный Bash и абсолютный путь к Layout Switcher.' >&2
+    printf '%s\n' 'Для интеграции нужен интерактивный Bash и абсолютный путь к RЯ Switch.' >&2
     return 1
 fi
 

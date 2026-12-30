@@ -142,11 +142,28 @@ pub fn expansion(cfg: &Config, part: &str, layout: &str) -> bool {
 fn token(cfg: &Config, part: &str, layout: &mut &'static str) -> String {
     let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
     let suffix = &part[word.len()..];
+    let source = direction(word, layout);
+    // A final QWERTY key can be part of the word: Djhjyt; is Воронеж,
+    // even though Вороне is also valid. Consult the complete token first.
+    let candidate = suffix
+        .chars()
+        .next()
+        .filter(|ch| source == "EN" && matches!(ch, '.' | ',' | ':' | ';'))
+        .map(|ch| &part[..word.len() + ch.len_utf8()]);
+    if let Some(full) = candidate {
+        match cfg.rule(full) {
+            Some("keep") => return part.to_owned(),
+            Some("switch") if cfg.enabled("auto") => {
+                *layout = other(source);
+                return normalize_case(cfg, &convert(cfg, full, source)) + &part[full.len()..];
+            }
+            _ => {}
+        }
+    }
     let rule = cfg.rule(word);
     if rule == Some("keep") {
         return part.to_owned();
     }
-    let source = direction(word, layout);
     let converted = convert(cfg, word, source);
     if cfg.enabled("expand") {
         if let Some(text) = entry(cfg, "expansions", word) {
@@ -158,21 +175,18 @@ fn token(cfg: &Config, part: &str, layout: &mut &'static str) -> String {
         }
     }
     if cfg.enabled("auto") {
+        if rule.is_none()
+            && let Some(full) = candidate
+        {
+            let extended = convert(cfg, full, source);
+            if recognition::accepts(full, &extended, source) {
+                *layout = other(source);
+                return normalize_case(cfg, &extended) + &part[full.len()..];
+            }
+        }
         if rule == Some("switch") || recognition::accepts(word, &converted, source) {
             *layout = other(source);
             return normalize_case(cfg, &converted) + suffix;
-        }
-        // A final QWERTY punctuation key can itself be a Russian letter.
-        // Give the interpretation as a separator priority, then try the letter.
-        if source == "EN"
-            && let Some(ch @ ('.' | ',' | ':' | ';')) = suffix.chars().next()
-        {
-            let end = word.len() + ch.len_utf8();
-            let extended = convert(cfg, &part[..end], source);
-            if recognition::accepts(&part[..end], &extended, source) {
-                *layout = other(source);
-                return normalize_case(cfg, &extended) + &part[end..];
-            }
         }
     }
     normalize_case(cfg, word) + suffix
@@ -278,6 +292,17 @@ mod tests {
     }
 
     #[test]
+    fn complete_letter_key_rules_override_shorter_prefixes() {
+        let mut cfg = config();
+        for (prefix, full, want) in [("keep", "switch", "хлеб!"), ("switch", "keep", "[kt,!")] {
+            let rules = cfg.lists.entry("rules".into()).or_default();
+            rules.insert("prefix:[kt".into(), prefix.into());
+            rules.insert("[kt,".into(), full.into());
+            assert_eq!(preview(&cfg, "[kt,!", "EN", false).0, want);
+        }
+    }
+
+    #[test]
     fn dictionary_decisions_include_the_next_layout_and_preserve_separators() {
         let cfg = Config::default();
         for (input, initial, text, next) in [
@@ -286,6 +311,9 @@ mod tests {
             ("[kt,!", "EN", "хлеб!", "RU"),
             ("Ырудеук.", "RU", "Shelter.", "EN"),
             ("lj;lm, ", "EN", "дождь, ", "RU"),
+            ("Djhjyt; ", "EN", "Воронеж ", "RU"),
+            ("Gfhb;! ", "EN", "Париж! ", "RU"),
+            ("ghbdtn, ", "EN", "привет, ", "RU"),
         ] {
             assert_eq!(
                 preview(&cfg, input, initial, false),

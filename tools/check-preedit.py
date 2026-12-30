@@ -38,6 +38,12 @@ class Client:
 
 
 class Composition(unittest.TestCase):
+    def test_letter_keys_in_surrounding_text(self):
+        for word in ("hf,jnftn", "lj;lm", "[kt,", "'nj", "vj;yj", "привет", "hello"):
+            self.assertEqual(source["WORD"].search("x " + word)[1], word)
+        for token in ("user@ghbdtn", "/ghbdtn", "a=ghbdtn", "x1ghbdtn", "a" * 65):
+            self.assertIsNone(source["WORD"].search(token))
+
     def setUp(self):
         self.client = c = Client()
         c.commit_text = Mock()

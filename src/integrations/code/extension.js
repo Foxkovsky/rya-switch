@@ -126,7 +126,7 @@ function activate(context) {
         const switched = await switchLayout(after, edit);
         if (!after.matches()) return;
         if (!switched) {
-            window.setStatusBarMessage('Layout Switcher · смена раскладки не подтверждена', 4000);
+            window.setStatusBarMessage('RЯ Switch · смена раскладки не подтверждена', 4000);
         }
         if (!undo) {
             last = { after, early, epoch: edit.epoch, text: before.text, layout: edit.source,
@@ -150,7 +150,7 @@ function activate(context) {
     function safely(task) {
         return task.catch(() => {
             clear();
-            window.setStatusBarMessage('Layout Switcher · действие прервано', 3000);
+            window.setStatusBarMessage('RЯ Switch · действие прервано', 3000);
         });
     }
 

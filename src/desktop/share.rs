@@ -36,7 +36,7 @@ unsafe extern "C" fn respond(window: P, response: i32, data: P) {
             if !actions::valid_link(&link) {
                 set(
                     d.note,
-                    "Укажите адрес вида https://домен/layout-switcher латиницей, без параметров и данных доступа.",
+                    "Укажите адрес вида https://домен/rya-switch латиницей, без параметров и данных доступа.",
                 );
                 gtk_widget_grab_focus(d.address);
                 return;
@@ -81,8 +81,8 @@ pub(super) unsafe fn show(parent: P) {
         true,
     );
     gtk_container_set_border_width(body, 18);
-    label(body, "Публичная страница Layout Switcher", "section", false);
-    let address = entry(row(body, 0), "https://домен/layout-switcher");
+    label(body, "Публичная страница RЯ Switch", "section", false);
+    let address = entry(row(body, 0), "https://домен/rya-switch");
     let preview = label(body, "", "", false);
     gtk_label_set_line_wrap(preview, 1);
     gtk_label_set_max_width_chars(preview, 46);

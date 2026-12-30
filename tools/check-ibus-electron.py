@@ -68,6 +68,13 @@ def exercise(k, target, cli):
     need(cli("resume").startswith("Работает"), "Возобновление")
     k.type(A["GHBDTN"][:-1] + [53, BACKSPACE, 57, SPACE])
     verify(k, target, "После Backspace", "hello ghbdtn привет ", "ru")
+    for keys, expected in (
+            ([43, 41, 59, 44, 57, 41, 28, 57], "работает "),
+            ([46, 44, 47, 46, 58], "дождь "),
+            ([34, 45, 28, 59], "хлеб ")):
+        clear()
+        k.type(keys + [SPACE])
+        verify(k, target, "Клавиши русских букв", expected, "ru")
     clear()
     cli("put", "exceptions", "code", "all")
     k.type(sample)

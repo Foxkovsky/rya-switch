@@ -194,7 +194,7 @@ def probe(runtime):
 
     # Check that the scanner can actually find both CLI output and the
     # module's own IPC. No test word is needed as a positive control.
-    need(b"AF_UNIX" in calls and encoded(b"Layout Switcher ") in calls
+    need(b"AF_UNIX" in calls and encoded("RЯ Switch ".encode()) in calls
          and encoded(b"event auto") in calls, "Неполная трассировка")
     need(not re.search(rb"\bAF_INET6?\b", calls), "Обнаружена попытка обращения к IP-сети")
     for marker in markers:

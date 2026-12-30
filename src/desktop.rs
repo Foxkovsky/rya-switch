@@ -189,7 +189,7 @@ impl Desktop {
                             self.reload();
                         }
                         let _ = tray::play(&self.cfg, event);
-                        if event == "auto" && self.cfg.enabled("notifications") {
+                        if event == "auto" && self.cfg.notify_corrections() {
                             self.tray.notify(tray::Notice::Corrected);
                         }
                     }

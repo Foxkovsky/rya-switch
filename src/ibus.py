@@ -14,7 +14,12 @@ from gi.repository import Gio, GLib, IBus as I
 BUS = LOOP = None
 NAME = "layout-switcher-ru-en"
 PRIVATE = I.InputHints.PRIVATE | I.InputHints.HIDDEN_TEXT | I.InputHints.NO_SPELLCHECK
-WORD = re.compile(r"(?:^|\s)([A-Za-zА-Яа-яЁё]{1,64})\Z")
+# QWERTY punctuation can spell Russian letters, e.g. [kt, = хлеб.
+# Keep both IBus paths in sync. Rust checks the actual layout and word.
+LETTER_KEYS = "`~[]{};:'\",.<>"
+KEY_CLASS = "[A-Za-zА-Яа-яЁё" + re.escape(LETTER_KEYS) + "]"
+WORD_KEY = re.compile(KEY_CLASS)
+WORD = re.compile(r"(?:^|\s)(" + KEY_CLASS + r"{1,64})\Z")
 CTRL_ALT = I.ModifierType.CONTROL_MASK | I.ModifierType.MOD1_MASK
 MODIFIERS = CTRL_ALT | I.ModifierType.SHIFT_MASK | I.ModifierType.MOD5_MASK | I.ModifierType.SUPER_MASK | I.ModifierType.MOD4_MASK
 EXCLUDED = {"layout-switcher", "gnome-terminal-server", "x-terminal-emulator", "tilix",
@@ -159,7 +164,7 @@ class Engine(I.Engine):
         # Standard IM composition, with focus-out commit handled by IBus.
         # The client sees the pending word, and owns selection replacement.
         char = I.keyval_to_unicode(key)
-        letter = not mods & ~I.ModifierType.SHIFT_MASK and re.fullmatch("[a-zA-Zа-яА-ЯёЁ]", char)
+        letter = not mods & ~I.ModifierType.SHIFT_MASK and WORD_KEY.fullmatch(char)
         delimiter = not mods and key in (I.KEY_space, I.KEY_Tab, I.KEY_Return, I.KEY_KP_Enter)
         prior_selection = self.selected_all
         self.selected_all = mods == I.ModifierType.CONTROL_MASK and key in (I.KEY_a, I.KEY_Cyrillic_ef)
@@ -327,7 +332,7 @@ class Engine(I.Engine):
             self.undo = None
             self.typed = min(65, self.typed + 1) if (
                 not mods & ~I.ModifierType.SHIFT_MASK and
-                I.keyval_to_unicode(key).isalpha()) else 0
+                WORD_KEY.fullmatch(I.keyval_to_unicode(key))) else 0
             return False
         typed, previous = self.typed, self.undo
         if op == "undo" and not previous and saved and saved[:2] == (self.path, self.app):
@@ -438,10 +443,10 @@ def main():
     if not previous.startswith(("xkb:us:", "xkb:gb:", "xkb:ru:")):
         return 4
     factory = Factory(connection=BUS.get_connection(), object_path=I.PATH_FACTORY)
-    component = I.Component.new("org.freedesktop.IBus.LayoutSwitcher", "Layout Switcher",
-                                "1.0", "", "Layout Switcher", "", "", "")
-    component.add_engine(I.EngineDesc.new(NAME, "Layout Switcher", "RU ↔ EN", "en", "",
-                                          "Layout Switcher", "layout-switcher", "default"))
+    component = I.Component.new("org.freedesktop.IBus.LayoutSwitcher", "RЯ Switch",
+                                "1.0", "", "RЯ Switch", "", "", "")
+    component.add_engine(I.EngineDesc.new(NAME, "RЯ Switch", "RU ↔ EN", "en", "",
+                                          "RЯ Switch", "layout-switcher", "default"))
     if not BUS.register_component(component):
         return 3
     BUS.connect("disconnected", release)

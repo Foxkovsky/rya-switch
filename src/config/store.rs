@@ -197,7 +197,7 @@ fn desktop_file(exe: &Path) -> Result<String, String> {
     }
     let quoted = escaped.replace('\\', "\\\\");
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Layout Switcher\nExec=\"{quoted}\" --autostart\nTerminal=false\n{MANAGED}\n"
+        "[Desktop Entry]\nType=Application\nName=RЯ Switch\nExec=\"{quoted}\" --autostart\nTerminal=false\n{MANAGED}\n"
     ))
 }
 
@@ -231,7 +231,7 @@ pub(super) fn save(dir: &Path, config: &Config, autostart: bool) -> Result<(), S
             .lines()
             .any(|line| line == MANAGED)
     {
-        return Err("В каталоге автозапуска уже есть сторонняя запись Layout Switcher.".into());
+        return Err("В каталоге автозапуска уже есть сторонняя запись RЯ Switch.".into());
     }
     let current = if config.enabled("autostart") {
         Some(desktop_file(&env::current_exe().map_err(io_error)?)?)
@@ -256,6 +256,12 @@ mod tests {
     fn desktop_command_quotes_both_levels_and_rejects_control_characters() {
         let path = Path::new(r#"/Каталог с пробелами/100% "$word`\app"#);
         let entry = desktop_file(path).unwrap();
+        assert!(entry.lines().any(|line| line == "Name=RЯ Switch"));
+        assert!(
+            entry
+                .lines()
+                .any(|line| line == "X-Layout-Switcher-Managed=true")
+        );
         let exec = entry
             .lines()
             .find(|line| line.starts_with("Exec="))

@@ -267,7 +267,7 @@ def run(args, compositor):
 
     def start():
         service = stack.enter_context(qa.process([binary, "--serve"], env=env))
-        qa.wait_until(lambda: f"PID {service.pid}" in cli("status"), "Запуск Layout Switcher")
+        qa.wait_until(lambda: f"PID {service.pid}" in cli("status"), "Запуск RЯ Switch")
         return service
 
     with ExitStack() as stack:

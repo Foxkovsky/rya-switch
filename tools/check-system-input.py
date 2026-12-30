@@ -198,6 +198,12 @@ def check(args):
             verify("привет ", "ru", 2)
             k.type([30], [37, 64])
             verify("ghbdtn ", "us", 2)
+            # [kt, uses the keys Х and Б at both ends of хлеб.
+            clean()
+            k.type([34, 45, 28, 59, 65])
+            verify("хлеб ", "ru", 2)
+            k.type([30], [37, 64])
+            verify("[kt, ", "us", 2)
         else:
             k.type(SAMPLE)
             verify("привет ", "ru")

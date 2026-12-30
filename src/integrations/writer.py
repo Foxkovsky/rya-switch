@@ -318,7 +318,7 @@ def connect(pipe, process):
 def main(path):
     binary = Path(os.environ["LAYOUT_SWITCHER_BIN"])
     if not binary.is_absolute() or not binary.is_file():
-        raise RuntimeError("Не найден исполняемый файл Layout Switcher.")
+        raise RuntimeError("Не найден исполняемый файл RЯ Switch.")
     if path.suffix.lower() != ".odt" or not path.is_file() or path.is_symlink():
         raise RuntimeError("Выберите локальный документ Writer в формате ODT.")
     with zipfile.ZipFile(path) as archive:
@@ -358,7 +358,7 @@ def main(path):
                     doc.close(True)
                 raise RuntimeError("Открыт другой документ или разрешено только чтение.")
             handler = Writer(desktop, create("com.sun.star.awt.Toolkit"), doc)
-            print("Layout Switcher · Writer готов", file=sys.stderr, flush=True)
+            print("RЯ Switch · Writer готов", file=sys.stderr, flush=True)
             while process.poll() is None and not handler.done.wait(.4):
                 pass
         finally:

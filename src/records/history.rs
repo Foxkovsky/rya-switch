@@ -7,7 +7,7 @@ use std::{cell::RefCell, collections::VecDeque};
 const LIMIT: usize = 30;
 // IPC replies are limited to 4096 bytes including the success marker.
 const SESSION_LINE: usize = 4095;
-const UNAVAILABLE: &str = "История сеанса недоступна. Запустите Layout Switcher.";
+const UNAVAILABLE: &str = "История сеанса недоступна. Запустите RЯ Switch.";
 const INVALID: &str = "Укажите номер от 1 до 30.";
 const ABSENT: &str = "Такой записи нет.";
 

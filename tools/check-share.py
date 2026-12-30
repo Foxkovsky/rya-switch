@@ -13,7 +13,7 @@ desk = runpy.run_path(str(TOOLS / "check-editor.py"))
 search = runpy.run_path(str(TOOLS / "check-search.py"))
 require, wait = desk["require"], desk["wait_until"]
 TITLE = "Поделиться приложением"
-ADDRESS = "https://example.org/layout-switcher"
+ADDRESS = "https://example.org/rya-switch"
 
 
 def test(workspace, binary):
@@ -74,7 +74,7 @@ static int observe(P unused) {
     for(L *i=list; i; i=i->next) {
         P w=i->data;
         S name=gtk_window_get_title(w);
-        if(name && !strcmp(name,"Layout Switcher") && gtk_window_is_active(w)) report_notice(w);
+        if(name && !strcmp(name,"RЯ Switch") && gtk_window_is_active(w)) report_notice(w);
         if(!name || strcmp(name,"Поделиться приложением") || !gtk_window_is_active(w)) continue;
         P field=gtk_window_get_focus(w);
         if(!field || !gtk_widget_get_mapped(field)) continue;
@@ -168,7 +168,7 @@ void gtk_module_init(int *argc, char ***argv) {g_timeout_add(20, observe, NULL);
                 press("Tab", "space")
                 wait(receiver.exists, "Черновик")
                 notice("Ссылка передана почтовой программе.")
-                expected = ["--subject", "Layout Switcher", "--body", ADDRESS]
+                expected = ["--subject", "RЯ Switch", "--body", ADDRESS]
                 require(receiver.read_text().splitlines() == expected, "Лишние данные в черновике")
                 stub.write_text('#!/bin/sh\nexit 1\n')
                 preview(ADDRESS)

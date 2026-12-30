@@ -7,7 +7,7 @@ use std::process::Command;
 pub fn valid_link(link: &str) -> bool {
     let Some(host) = link
         .strip_prefix("https://")
-        .and_then(|s| s.strip_suffix("/layout-switcher"))
+        .and_then(|s| s.strip_suffix("/rya-switch"))
     else {
         return false;
     };
@@ -43,7 +43,7 @@ pub fn draft(link: &str) -> Result<String, String> {
         return Err("Нужна публичная страница приложения.".into());
     }
     super::search::dispatch(
-        Command::new("xdg-email").args(["--subject", "Layout Switcher", "--body", link]),
+        Command::new("xdg-email").args(["--subject", "RЯ Switch", "--body", link]),
         "Ссылка передана почтовой программе. Выберите получателя в ней.",
         "Не удалось запустить xdg-email. Проверьте настройки почты.",
         "Не удалось открыть черновик. Проверьте почтовую программу.",
@@ -56,7 +56,7 @@ mod tests {
 
     #[test]
     fn only_a_plain_https_landing_page_can_reach_the_composer() {
-        assert!(valid_link("https://example.org/layout-switcher"));
+        assert!(valid_link("https://example.org/rya-switch"));
         for host in [
             "localhost",
             "localhost.localdomain",
@@ -75,14 +75,14 @@ mod tests {
             "example.org\n",
             "exаmple.org",
         ] {
-            assert!(!valid_link(&format!("https://{host}/layout-switcher")));
+            assert!(!valid_link(&format!("https://{host}/rya-switch")));
         }
         for link in [
             "",
-            "http://example.org/layout-switcher",
+            "http://example.org/rya-switch",
             "https://example.org",
-            "https://example.org/layout-switcher?q=private",
-            "https://example.org/layout-switcher#token",
+            "https://example.org/rya-switch?q=private",
+            "https://example.org/rya-switch#token",
         ] {
             assert!(!valid_link(link));
         }

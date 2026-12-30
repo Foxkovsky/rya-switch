@@ -171,7 +171,7 @@ def session(binary, runtime, shell, keyboard_factory, root):
         with APPS["launched"](command, env, trace) as app:
             for _ in range(300):
                 need(app.poll() is None, "Writer завершился до подключения UNO")
-                if "Layout Switcher · Writer готов" in trace.read_text(errors="replace"):
+                if "RЯ Switch · Writer готов" in trace.read_text(errors="replace"):
                     break
                 time.sleep(.08)
             else:

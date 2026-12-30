@@ -19,7 +19,7 @@ use config::Config;
 use std::io;
 use std::process::{Command, ExitCode};
 
-const HELP: &str = r#"Layout Switcher · RU ↔ EN
+const HELP: &str = r#"RЯ Switch · RU ↔ EN
 
   layout-switcher [show | settings | search]    Открыть окно, настройки или поиск
   layout-switcher share                       Поделиться публичной ссылкой через почтовую программу
@@ -91,9 +91,7 @@ pub fn run() -> ExitCode {
     let result = (|| -> Result<String, String> {
         match (cmd, params) {
             ("--help" | "-h" | "help", []) => Ok(HELP.into()),
-            ("--version" | "-V", []) => {
-                Ok(format!("Layout Switcher {}", env!("CARGO_PKG_VERSION")))
-            }
+            ("--version" | "-V", []) => Ok(format!("RЯ Switch {}", env!("CARGO_PKG_VERSION"))),
             ("diary", [action]) if action == "view" => {
                 error_code = 3;
                 ipc::start("diary-view")

@@ -1,7 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Layout Switcher
-Name[ru]=Переключатель раскладки
+Name=RЯ Switch
+Name[ru]=RЯ Switch
+GenericName=Keyboard layout switcher
+GenericName[ru]=Переключатель раскладки
 Comment=Проверить и настроить переключение RU ↔ EN
 Icon=layout-switcher
 StartupWMClass=layout-switcher
@@ -9,10 +11,10 @@ Exec=layout-switcher show
 Terminal=false
 StartupNotify=false
 Categories=Settings;Accessibility;
-Keywords=раскладка;клавиатура;язык;RU;EN;
+Keywords=раскладка;клавиатура;язык;RU;EN;rya;rya-switch;layout-switcher;
 Actions=Share;
 
 [Desktop Action Share]
-Name=Share Layout Switcher
-Name[ru]=Поделиться приложением
+Name=Share RЯ Switch
+Name[ru]=Поделиться RЯ Switch
 Exec=layout-switcher share

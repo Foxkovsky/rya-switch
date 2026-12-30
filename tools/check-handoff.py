@@ -26,7 +26,7 @@ def active(pid):
     if not xid.isdigit():
         return False
     props = run("xprop", "-id", xid, "_NET_WM_PID", "_NET_WM_NAME")
-    return f" = {pid}\n" in props and '"Layout Switcher"' in props
+    return f" = {pid}\n" in props and '"RЯ Switch"' in props
 
 
 def key(pid, code):

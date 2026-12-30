@@ -145,7 +145,7 @@ pub(crate) fn rgba(size: usize) -> Vec<u8> {
 // the editor's process and must leave its application identity untouched.
 pub unsafe fn identify() {
     g_set_prgname(c"layout-switcher".as_ptr());
-    g_set_application_name(c"Layout Switcher".as_ptr());
+    g_set_application_name(c"RЯ Switch".as_ptr());
 }
 
 pub unsafe fn install_defaults() {
@@ -190,7 +190,7 @@ pub unsafe fn titlebar(window: P) {
     gtk_header_bar_set_has_subtitle(bar, 0);
     let title = gtk_box_new(0, 7);
     pack(title, image(32), false);
-    label(title, "Layout Switcher", "title", false);
+    label(title, "RЯ Switch", "title", false);
     gtk_header_bar_set_custom_title(bar, title);
     gtk_window_set_titlebar(window, bar);
     gtk_widget_show_all(bar);

@@ -14,7 +14,7 @@ import time
 
 QA = runpy.run_path(str(Path(__file__).with_name("check-editor.py")))
 need, wait, process = QA["require"], QA["wait_until"], QA["process"]
-TITLE = "Layout Switcher"
+TITLE = "RЯ Switch"
 WATCHER = "org.kde.StatusNotifierWatcher"
 NOTIFY = "org.freedesktop.Notifications"
 EDIT = "Panel fixture"
@@ -90,7 +90,7 @@ def observer(version):
               "no_sink": "Не удалось воспроизвести сигнал. Проверьте файл и звуковое устройство.",
               "hint": "Пример     ghbdtn  →  привет"}
     table = ",".join('{"%s","%s"}' % pair for pair in fields.items())
-    source = helper["OBSERVER"].replace("TABLE", table).replace("Layout Switcher · Дневник", TITLE)
+    source = helper["OBSERVER"].replace("TABLE", table).replace("RЯ Switch · Дневник", TITLE)
     source = source.replace("extern S gtk_entry_get_placeholder_text", "extern S gtk_entry_get_text(P), gtk_entry_get_placeholder_text")
     source = source.replace("name=gtk_entry_get_placeholder_text(w);", "name=gtk_entry_get_text(w);")
     source = source.replace("name=gtk_button_get_label(w);", """
@@ -217,7 +217,7 @@ def probe(binary, workspace):
                     page(target)
 
             def close():
-                need(active(app.pid, TITLE), "Нет фокуса Layout Switcher")
+                need(active(app.pid, TITLE), "Нет фокуса RЯ Switch")
                 sp.run(["xdotool", "key", "alt+F4"], timeout=3, check=True)
                 wait(lambda: "окно скрыто" in cli("status"), "Скрытие окна")
                 need(f"PID {app.pid}" in cli("status"), "Смена процесса")
@@ -259,7 +259,7 @@ def probe(binary, workspace):
             need(cli("get", "sounds") == "true", "Включение звука из меню")
             menu_click("Выключить звуки")
             need(cli("get", "sounds") == "false", "Выключение звука из меню")
-            menu_click("Открыть Layout Switcher", "home")
+            menu_click("Открыть RЯ Switch", "home")
             page("hint")
             cli("set", "hints", "false")
             cli("status")
@@ -359,11 +359,17 @@ def probe(binary, workspace):
                 double()
                 need(focused() and test("intact") and not receiver.exists(), "Лишняя передача")
                 print("E03 · два способа открытия, выделение, обычное поле, исключения и сброс. 0 передач", flush=True)
-                test("blank")
-                input_event("type", "--delay", "65", "ghbdtn ")
-                wait(lambda: test("corrected"), "Исправление после закрытия настроек")
-                pump(.35)
-                need(notices == [0, 1, 2], "Уведомление об исправлении")
+                def correction():
+                    if xkb_group() == 1:
+                        menu_click("Сменить раскладку")
+                    wait(lambda: xkb_group() == 0, "Раскладка EN перед исправлением")
+                    test("blank")
+                    input_event("type", "--delay", "65", "ghbdtn ")
+                    wait(lambda: test("corrected") and xkb_group() == 1, "Исправление и переход на RU")
+                    pump(.35)
+
+                correction()
+                need(notices == [0, 1], "Лишнее уведомление об исправлении по умолчанию")
                 menu_click("Настройки…", "settings_row")
                 close()
                 print("F06 · меню SNI, справка, версия, скрытие, повторный ввод и настройки", flush=True)
@@ -373,15 +379,19 @@ def probe(binary, workspace):
                 pump(.7)
                 profile.write_bytes(saved)
                 cli("status")
-                need(notices == [0, 1, 2, 3], "Профиль или неожиданные данные уведомления")
+                need(notices == [0, 1, 3], "Профиль или неожиданные данные уведомления")
+                cli("set", "notify-corrections", "true")
+                correction()
+                need(notices == [0, 1, 3, 2], "Уведомление об исправлении")
                 cli("set", "notifications", "false")
+                correction()
                 cli("set", "hints", "true")
                 cli("pause")
                 cli("resume")
                 pump(.4)
-                menu_click("Открыть Layout Switcher", "hint")
+                menu_click("Открыть RЯ Switch", "hint")
                 close()
-                need(notices == [0, 1, 2, 3], "Отключение уведомлений")
+                need(notices == [0, 1, 3, 2], "Отключение уведомлений")
                 cli("set", "notifications", "true")
                 cli("status")
                 sink.remove_from_connection()

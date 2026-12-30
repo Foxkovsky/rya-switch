@@ -171,7 +171,7 @@ unsafe extern "C" fn property(
         b"WindowId" => variant("uint32 0"),
         b"IconPixmap" => unsafe { icon(state) },
         b"ToolTip" => variant(&format!(
-            "('layout-switcher', @a(iiay) [], 'Layout Switcher', '{}')",
+            "('layout-switcher', @a(iiay) [], 'RЯ Switch', '{}')",
             state.title()
         )),
         b"ItemIsMenu" => variant("false"),
@@ -370,7 +370,7 @@ fn notification(event: Notice) -> Ptr {
         let hint = g_variant_new(c"{sv}".as_ptr(), c"image-data".as_ptr(), image);
         let hints = g_variant_new_array(null(), &hint, 1);
         let actions = g_variant_new_array(c"s".as_ptr(), null(), 0);
-        let title = c"Layout Switcher".as_ptr();
+        let title = c"RЯ Switch".as_ptr();
         g_variant_take_ref(g_variant_new(
             c"(susss@as@a{sv}i)".as_ptr(),
             title,

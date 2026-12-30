@@ -117,7 +117,7 @@ struct State {
 impl State {
     fn menu(self) -> [(&'static str, &'static str); 10] {
         [
-            ("show", "Открыть Layout Switcher"),
+            ("show", "Открыть RЯ Switch"),
             ("settings", "Настройки…"),
             ("toggle-layout", "Сменить раскладку"),
             (
@@ -155,7 +155,7 @@ impl State {
         };
         let auto = if self.auto { "вкл." } else { "выкл." };
         format!(
-            "Layout Switcher · {} · {run} · Автоисправление {auto}",
+            "RЯ Switch · {} · {run} · Автоисправление {auto}",
             self.layout
         )
     }
@@ -341,7 +341,7 @@ impl Tray {
             } else {
                 null_mut()
             };
-            gtk_window_set_title(window, c"Layout Switcher · Индикатор".as_ptr());
+            gtk_window_set_title(window, c"RЯ Switch · Индикатор".as_ptr());
             gtk_window_set_decorated(window, 0);
             gtk_window_set_resizable(window, 0);
             gtk_window_set_keep_above(window, 1);

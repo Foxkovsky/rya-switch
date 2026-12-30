@@ -1,4 +1,4 @@
-"""Проверка локальной сборки Layout Switcher в Xed на скрытом X11 и вложенном Wayland.
+"""Проверка локальной сборки RЯ Switch в Xed на скрытом X11 и вложенном Wayland.
 
 python3 -B tools/check-editor.py "$PWD/target/debug/layout-switcher"
 
@@ -146,14 +146,14 @@ def probe(workspace, binary, cinnamon, headless=False):
         require(cli("get", "auto") == "true" and cli("get", "notifications") == "false",
                 "Ошибка сохранения настроек через CLI")
         with process([binary, "--serve-headless" if headless else "--serve"], env=env) as server:
-            wait_until(lambda: f"PID {server.pid}" in cli("status"), "Запуск Layout Switcher")
+            wait_until(lambda: f"PID {server.pid}" in cli("status"), "Запуск RЯ Switch")
             trace = Path(mode + ".log")
             editor_env = dict(env, WAYLAND_DEBUG="client") if compositor else env
             command = [binary, "run", "--", "xed", "--standalone", target]
             with trace.open("wb") as stream, process(command, env=editor_env, stderr=stream) as editor:
                 exercise(editor, compositor, target, trace, cli, mode)
             cli("stop")
-            require(server.wait(timeout=4) == 0, "Ошибка завершения Layout Switcher")
+            require(server.wait(timeout=4) == 0, "Ошибка завершения RЯ Switch")
 
     def exercise(editor, compositor, target, trace, cli, mode):
         def focused():
@@ -286,7 +286,7 @@ def isolated(root, binary, cinnamon, *, script=None, extra=(), timeout=40):
         command.append("--cinnamon")
     command.extend(extra)
     actions = [("workspace_start", dict(acknowledge_hidden_workspace=True, open_viewer=False,
-                                       purpose="Layout Switcher Xed smoke test", session={"backend": "x11"})),
+                                       purpose="RЯ Switch Xed smoke test", session={"backend": "x11"})),
                ("workspace_run_app", dict(cwd=str(root), timeout_ms=timeout * 1000, tail_bytes=65536,
                                           kill_on_timeout=True, command=command)),
                ("workspace_stop", {})]

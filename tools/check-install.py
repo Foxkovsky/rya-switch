@@ -19,6 +19,8 @@ import uuid
 
 
 NAME = "layout-switcher"
+BRAND = "RЯ Switch"
+LEGACY_BRAND = "Layout Switcher"
 DESKTOP = NAME + ".desktop"
 INSTALLER = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/install.py"))
 ICONS = INSTALLER["ICONS"]
@@ -27,6 +29,12 @@ ICONS = INSTALLER["ICONS"]
 def check(ok, message):
     if not ok:
         raise ValueError(message)
+
+
+def identity(bundle):
+    version = json.loads((bundle / "build.json").read_bytes())["version"]
+    brand = LEGACY_BRAND if tuple(map(int, version.split("."))) < (0, 6, 2) else BRAND
+    return brand, version
 
 
 def verified_digest(archive):
@@ -60,6 +68,12 @@ def unpack(archive, directory):
 
 def check_deb(deb, bundle, directory):
     digest = verified_digest(deb)
+    if identity(bundle)[0] == BRAND:
+        fields = sp.check_output(["dpkg-deb", "--field", deb, "Package", "Homepage", "Description"],
+                                 encoding="utf-8", timeout=10).splitlines()
+        check(f"Package: {NAME}" in fields and "Homepage: https://github.com/Foxkovsky/rya-switch" in fields
+              and any(line.startswith(f"Description: {BRAND} ") for line in fields),
+              "Неверные имя пакета, описание или страница проекта")
     sp.run(["dpkg-deb", "--extract", deb, directory], check=True, timeout=30)
     share = directory / "usr/share"
     icons = ICONS if (bundle / "icons").is_dir() else ()
@@ -81,7 +95,7 @@ def exercise(env, current, previous, gui):
     lib = home / ".local/lib" / NAME
     menu = data / "applications" / DESKTOP
     icons = [data / name for name in ICONS] if (current / "icons").is_dir() else []
-    expected_version = json.loads((current / "build.json").read_bytes())["version"]
+    registration = home / ".mozilla/native-messaging-hosts/org.layout_switcher.firefox.json"
 
     def run(*cmd, expect=True, text=""):
         result = sp.run(cmd, env=env, cwd=home, timeout=12, text=True, input=text, capture_output=True)
@@ -108,10 +122,18 @@ def exercise(env, current, previous, gui):
             check(Path(found).resolve() in [lib / name for name in ICONS],
                   f"GTK выбрал другой значок — {found}")
 
-    def first_start():
+    def check_identity(bundle):
+        brand, version = identity(bundle)
+        check(run(cli, "--version") == f"{brand} {version}", "Имя или версия не соответствуют пакету")
+        entry = menu.read_text().split("[Desktop Action", 1)[0].splitlines()
+        check(f"Name={brand}" in entry and (brand != BRAND or f"Name[ru]={brand}" in entry),
+              "Неверное имя программы в меню")
+
+    def first_start(bundle):
         check(cli.resolve() == lib / NAME and (lib / "liblayout_switcher.so").is_file(),
               "Нет команды или соседнего модуля")
         check(menu.is_file() and str(lib / NAME) in menu.read_text(), "Неверный пункт меню")
+        check_identity(bundle)
         run("desktop-file-validate", menu)
         check(run(cli, "status") == "Остановлен", "Самопроизвольный запуск")
         for key in ("autostart", "diary", "history", "history-persist"):
@@ -119,7 +141,7 @@ def exercise(env, current, previous, gui):
         check(not login.exists(), "Создан автозапуск")
         check(run(cli, "convert", "EN", text="ghbdtn") == "привет", "Не работает CLI")
 
-    def launch():
+    def launch(bundle):
         # Use the installed desktop file by ID, without adding ~/.local/bin to PATH.
         run("gtk-launch", NAME)
         for _ in range(60):
@@ -135,7 +157,7 @@ def exercise(env, current, previous, gui):
                           "Не подтверждено подключение без X11")
                 else:
                     windows = run("xdotool", "search", "--onlyvisible", "--all", "--pid", pid,
-                                  "--name", "^Layout Switcher$")
+                                  "--name", "^" + identity(bundle)[0] + "$")
                     check(len(windows.splitlines()) == 1, "Нужно ровно одно окно")
                 check(f"PID {pid}" in run(cli, "show"), "Повторный вызов открыл другой экземпляр")
                 print("Меню XDG —", status)
@@ -150,10 +172,16 @@ def exercise(env, current, previous, gui):
             check(collision.read_text() == "foreign" and not lib.exists(), "Затёрт чужой файл")
             collision.unlink()
     setup("install", previous)
-    first_start()
+    first_start(previous)
     check_icons(previous)
     if gui:
-        launch()
+        launch(previous)
+    old_host = None
+    if (previous / "integrations/firefox").is_dir() and identity(previous)[0] == LEGACY_BRAND:
+        (home / ".mozilla").mkdir(exist_ok=True)
+        run(cli, "firefox", "prepare")
+        old_host = registration.read_bytes()
+        check(json.loads(old_host)["description"] == LEGACY_BRAND, "Нет прежней регистрации Firefox")
     run(cli, "put", "rules", "example", "keep")
     run(cli, "set", "autostart", "true")
     before = (profile / "config.json").read_bytes()
@@ -174,7 +202,7 @@ def exercise(env, current, previous, gui):
         setup("install")
         check_icons(current)
         print(f"Регистрация и восстановление {len(icons)} значков hicolor, защита чужих файлов — успешно")
-    check(run(cli, "--version") == "Layout Switcher " + expected_version, "Старая версия")
+    check_identity(current)
     run("desktop-file-validate", menu)
     if "[Desktop Action Share]" in (current / DESKTOP).read_text():
         check("Actions=Share;" in menu.read_text() and "[Desktop Action Share]" in menu.read_text()
@@ -186,7 +214,7 @@ def exercise(env, current, previous, gui):
     check(run(cli, "status") == "Остановлен", "Старый процесс остался после обновления")
     print("Установка, настройки и замена предыдущей копии — успешно")
     if gui:
-        launch()
+        launch(current)
     if (lib / "integrations").exists():
         extra = lib / "integrations/code/foreign"
         extra.write_text("keep")
@@ -194,10 +222,15 @@ def exercise(env, current, previous, gui):
         check(extra.read_text() == "keep", "Обновление затёрло посторонний файл")
         extra.unlink()
         (home / ".mozilla").mkdir(exist_ok=True)
-        registration = home / ".mozilla/native-messaging-hosts/org.layout_switcher.firefox.json"
+        if old_host is not None:
+            run(cli, "firefox", "prepare")
+            run(cli, "firefox", "remove")
+            check(not registration.exists(), "Старая регистрация Firefox не распознана")
         run(cli, "firefox", "prepare")
         run(cli, "firefox", "prepare")
-        check(json.loads(registration.read_text())["path"] == str(lib / NAME), "Неверный путь Firefox")
+        host = json.loads(registration.read_text())
+        check(host["path"] == str(lib / NAME) and host["description"] == identity(current)[0],
+              "Неверные путь или имя Firefox")
         run(cli, "firefox", "remove")
         check(not registration.exists(), "Подключение осталось")
         registration.write_text("foreign")
@@ -237,11 +270,16 @@ def exercise(env, current, previous, gui):
     setup("purge")
     check(not profile.exists(), "После очистки остались данные")
     setup("install")
-    first_start()
+    first_start(current)
     check_icons(current)
     if gui:
-        launch()
+        launch(current)
+    if old_host is not None:
+        # Also test direct removal of a registration left by the old binary.
+        registration.parent.mkdir(parents=True, exist_ok=True)
+        registration.write_bytes(old_host)
     setup("purge")
+    check(not registration.exists(), "Осталась старая регистрация Firefox")
     check(not any(os.path.lexists(p) for p in (cli, lib, menu, login, profile, *icons)),
           "Остатки после повторной установки")
     if icons and not gui:

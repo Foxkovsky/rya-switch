@@ -1,6 +1,6 @@
 {
   "name": "layout-switcher",
-  "displayName": "Layout Switcher · RU ↔ EN",
+  "displayName": "RЯ Switch · RU ↔ EN",
   "publisher": "layout-switcher",
   "version": "0.1.0",
   "engines": { "vscode": "^1.95.0" },

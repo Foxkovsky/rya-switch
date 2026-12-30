@@ -23,7 +23,8 @@ const TABS: &[(&str, &str, &str)] = &[
 fn page(key: &str) -> &'static str {
     match key {
         "auto" => "home",
-        "hints" | "notifications" | "floating" | "pinned" | "autohide" | "indicator" => "indicator",
+        "hints" | "notifications" | "notify-corrections" | "floating" | "pinned" | "autohide"
+        | "indicator" => "indicator",
         "sounds" => "sounds",
         "clipboard-preview" | "diary" | "history" | "history-persist" | "diary-words"
         | "diary-days" | "diary-on-copy" => "privacy",
@@ -89,7 +90,7 @@ impl View {
         css(include_str!("style.css"));
         let window = gtk_window_new(0);
         crate::brand::titlebar(window);
-        gtk_window_set_title(window, c"Layout Switcher".as_ptr());
+        gtk_window_set_title(window, c"RЯ Switch".as_ptr());
         gtk_window_set_default_size(window, 794, 554);
         gtk_window_set_position(window, 1);
         gtk_widget_add_events(window, 1 << 16); // GDK_PROPERTY_CHANGE_MASK
@@ -178,7 +179,7 @@ impl View {
         let details = pack(about, gtk_box_new(1, 4), true);
         label(
             details,
-            concat!("Layout Switcher ", env!("CARGO_PKG_VERSION")),
+            concat!("RЯ Switch ", env!("CARGO_PKG_VERSION")),
             "section",
             false,
         );
@@ -462,6 +463,8 @@ impl View {
             for &(key, kind, w) in &self.fields {
                 if key == "diary-on-copy" {
                     gtk_widget_set_sensitive(w, cfg.enabled("diary").into());
+                } else if key == "notify-corrections" {
+                    gtk_widget_set_sensitive(w, cfg.enabled("notifications").into());
                 }
                 if prev.is_some_and(|p| p.get(key) == cfg.get(key)) {
                     continue;

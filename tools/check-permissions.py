@@ -77,7 +77,7 @@ def editor():
     from gi.repository import Gdk, Gtk
     require(str(binary.with_name("liblayout_switcher.so")) in Path("/proc/self/maps").read_text(),
             "Не подключён модуль GTK")
-    window = Gtk.Window(title="Layout Switcher — проверка разрешений")
+    window = Gtk.Window(title="RЯ Switch — проверка разрешений")
     view = Gtk.TextView()
     window.add(view)
     window.show_all()

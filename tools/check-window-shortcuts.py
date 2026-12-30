@@ -71,7 +71,7 @@ def probe(binary, workspace):
                 # Repeat the diary after hiding its transient parent. Metacity can
                 # map it below the editor, independently of shortcut delivery.
                 for action, letter, page in (*CASES, CASES[0]):
-                    title = panel["TITLE"] if page else "Layout Switcher · Дневник"
+                    title = panel["TITLE"] if page else "RЯ Switch · Дневник"
                     wait(lambda: not visible(app.pid, title), "Скрытие окна " + title)
                     app.stdout.readlines()  # Ignore observations from a previous window.
                     need(focused(), "Нет фокуса перед " + action)

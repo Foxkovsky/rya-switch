@@ -53,6 +53,7 @@ settings! {
     ("sounds", "Звуки", "bool", "false"),
     ("hints", "Подсказки в поле проверки", "bool", "true"),
     ("notifications", "Уведомления", "bool", "true"),
+    ("notify-corrections", "Уведомлять об автоисправлениях", "bool", "false"),
     ("updates", "Проверять обновления", "bool", "false"),
     ("beta", "Предварительные версии", "bool", "false"),
     ("search-typing", "Открывать поиск при наборе", "bool", "false"),
@@ -220,6 +221,10 @@ impl Config {
 
     pub fn hotkeys_enabled(&self) -> bool {
         self.enabled("auto") || !self.enabled("hotkeys-with-auto")
+    }
+
+    pub fn notify_corrections(&self) -> bool {
+        self.enabled("notifications") && self.enabled("notify-corrections")
     }
 
     /// Literal rules are case-insensitive. An explicit "=" or "~" controls
@@ -533,6 +538,21 @@ pub fn command(args: &[String]) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn correction_notices_are_opt_in_and_respect_the_master_switch() {
+        let mut cfg = Config::default();
+        assert!(cfg.enabled("notifications"));
+        assert!(!cfg.notify_corrections());
+        cfg.apply(&["set", "notify-corrections", "true"]).unwrap();
+        assert!(cfg.notify_corrections());
+        cfg.apply(&["set", "notifications", "false"]).unwrap();
+        assert!(!cfg.notify_corrections());
+        cfg.apply(&["set", "notifications", "true"]).unwrap();
+        assert!(cfg.notify_corrections());
+        cfg.apply(&["reset", "notify-corrections"]).unwrap();
+        assert!(!cfg.notify_corrections());
+    }
 
     #[test]
     fn all_settings_can_be_read_changed_and_reset() {

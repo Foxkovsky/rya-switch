@@ -124,7 +124,7 @@ def field(workspace):
             time.sleep(min(delay, 0.005))
 
     keyboard = Keyboard()
-    window = Gtk.Window(title="Layout Switcher — тестовое поле")
+    window = Gtk.Window(title="RЯ Switch — тестовое поле")
     view = Gtk.TextView()
     window.add(view)
     window.show_all()
@@ -206,7 +206,7 @@ def desktop(workspace, binary, timeout):
         cli("set", option, value)
         require(cli("get", option) == value, "Не настроено " + option)
     with editor["process"]([binary, "--serve-headless"]) as server:
-        editor["wait_until"](lambda: f"PID {server.pid}" in cli("status"), "Запуск Layout Switcher")
+        editor["wait_until"](lambda: f"PID {server.pid}" in cli("status"), "Запуск RЯ Switch")
         with open("worker.log", "x", encoding="utf-8") as log:
             run = sp.run([binary, "run", "--", sys.executable, "-B", Path(__file__).resolve(), binary,
                           "--field", workspace], timeout=timeout, stderr=log)
