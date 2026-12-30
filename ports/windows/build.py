@@ -1,5 +1,6 @@
 """Build the standalone Win32 preview with Rust and MinGW-w64."""
 import argparse
+import json
 import os
 from pathlib import Path
 import shutil
@@ -67,9 +68,21 @@ def main():
         run(cc, *flags, "-municode", HERE / "web.c", "rya.o", *adapter,
             "-o", out / "rya-browser.exe")
     shutil.copyfile(HERE / "install-browser.ps1", out / "install-browser.ps1")
-    (out / "browser").mkdir(exist_ok=True)
-    for name in ("manifest.json", "worker.js", "content.js"):
-        shutil.copyfile(HERE / "browser" / name, out / "browser" / name)
+    extension = out / "browser"
+    extension.mkdir(exist_ok=True)
+    for name in ("worker.js", "content.js"):
+        shutil.copyfile(HERE / "browser" / name, extension / name)
+    manifest = json.loads((HERE / "browser/manifest.json").read_text(encoding="utf-8"))
+    icons = {}
+    for size in (16, 24, 32, 48, 128):
+        name = f"rya-{size}.png"
+        shutil.copyfile(ROOT / f"assets/icons/hicolor/{size}x{size}/apps/layout-switcher.png",
+                        extension / name)
+        icons[str(size)] = name
+    manifest["icons"] = icons
+    manifest["action"]["default_icon"] = icons
+    (extension / "manifest.json").write_text(
+        json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
