@@ -205,9 +205,12 @@ mod tests {
                 };
                 let active = state.pixels(size);
                 let mut dimmed = 0;
-                for (i, (source, rendered)) in
-                    logo.chunks_exact(4).zip(active.chunks_exact(4)).enumerate()
-                {
+                let pixels = logo
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(active.as_chunks::<4>().0);
+                for (i, (source, rendered)) in pixels.enumerate() {
                     assert_eq!(rendered[3], source[3]);
                     if (i % size < size / 2) == (layout == "EN") {
                         assert_eq!(rendered, source, "{layout} at {size}px");
