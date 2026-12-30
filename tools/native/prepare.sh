@@ -27,6 +27,10 @@ for part in lib/{x86_64-linux-gnu,systemd,udev,dbus-1.0,locale,girepository-1.0,
         rsync -rltH --relative --exclude='*.a' --exclude='*.o' --exclude='__pycache__' "/usr/./$part" usr/
     fi
 done
+if [[ ${2:-} == --browser ]]; then
+    test -x /usr/lib/firefox/firefox
+    rsync -rltH /usr/lib/firefox/ usr/lib/firefox/
+fi
 mksquashfs usr usr.sfs -all-root -comp lz4 -noappend -no-progress -processors 2 -no-xattrs -quiet
 
 mkdir -p rd/{dev,proc,sys,tmp,root,mod,bin,files/test/package}

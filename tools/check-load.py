@@ -109,8 +109,13 @@ class Keyboard:
                     and ("cinnamon" if compositor else target.name) in props)
 
         qa.wait_until(ready, "фокус Xed в тестовой сессии")
+        # Xed may replace the initial focus proxy while loading a document.
+        # Verify the active process, title and GTK focus again after loading.
+        time.sleep(1)
+        qa.wait_until(ready, "загрузка документа Xed")
         self.window = self.focus_id()
-        time.sleep(1)  # Xed can focus a view while the new document is still loading.
+        require(self.window > 1 and ready() and self.window == self.focus_id(),
+                "Нестабильный фокус перед началом ввода")
 
     def read(self):
         try:

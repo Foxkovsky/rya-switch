@@ -28,12 +28,66 @@ def source():
     return current
 
 
-def wait(condition, message):
-    deadline = time.monotonic() + 5
+def wait(condition, message, timeout=5):
+    deadline = time.monotonic() + timeout
     while not condition():
         if time.monotonic() >= deadline:
             raise RuntimeError(f"{message}, source {source()}, text {TARGET.read_text()!r}")
         time.sleep(.025)
+
+
+def set_source(name):
+    [index] = [r[2] for r in sources() if r[:2] == ["xkb", name]]
+    sp.run(["busctl", "--address=" + os.environ["DBUS_SESSION_BUS_ADDRESS"], "call",
+            "org.Cinnamon", "/org/Cinnamon", "org.Cinnamon", "ActivateInputSourceIndex",
+            "i", str(index)], check=True, timeout=3)
+    wait(lambda: source() == name, f"source {name}")
+
+
+def firefox(seq, xed_has_focus):
+    # A disposable profile and a file URL. The VM has no network adapter.
+    profile = Path.home() / "ff-profile"
+    profile.mkdir()
+    (profile / "user.js").write_text("""
+user_pref("browser.shell.checkDefaultBrowser",false);
+user_pref("browser.startup.homepage_override.mstone","ignore");
+user_pref("browser.aboutwelcome.enabled",false);
+user_pref("datareporting.policy.dataSubmissionEnabled",false);
+user_pref("network.captive-portal-service.enabled",false);
+user_pref("network.connectivity-service.enabled",false);
+user_pref("browser.newtabpage.enabled",false);
+""")
+    page = Path.home() / "focus.html"
+    page.write_text("""<!doctype html><meta charset="utf-8"><title>layout-probe</title>
+<input autofocus onfocus="document.title='layout-probe-ready'"
+       oninput="document.title='layout-probe-key-'+encodeURIComponent(this.value)">""")
+    log = TRACE.with_name("browser-trace")
+    with log.open("x") as stream:
+        app = sp.Popen(["/usr/lib/firefox/firefox", "--no-remote", "--offline",
+                        "--profile", profile, page.as_uri()], stderr=stream,
+                       env=dict(os.environ, MOZ_ENABLE_WAYLAND="1", WAYLAND_DEBUG="client"))
+
+        def active(marker):
+            if app.poll() is not None:
+                raise RuntimeError(f"Firefox exit {app.returncode}, {log.read_text(errors='replace')[-350:]}")
+            client = log.read_text(errors="replace")
+            titles = re.findall(r'xdg_toplevel[#@]\d+\.set_title\("(.*?)"', client)
+            focus = re.findall(r"wl_keyboard[#@]\d+\.(enter|leave)\(", client)
+            return (titles and marker in titles[-1] and focus and focus[-1] == "enter"
+                    and not xed_has_focus())
+
+        try:
+            wait(lambda: active("layout-probe-ready"), "Firefox input focus", 20)
+            set_source("us")
+            time.sleep(.5)
+            if not active("layout-probe-ready") or source() != "us":
+                raise RuntimeError("Firefox lost focus or language")
+            print("QASTEP", seq, "s", flush=True)
+            wait(lambda: active("layout-probe-key-s") and source() == "us", "Firefox key")
+            print("QA FIREFOX s us", flush=True)
+        finally:
+            app.terminate()
+            app.wait(timeout=6)
 
 
 def exercise(app, language):
@@ -122,16 +176,22 @@ def exercise(app, language):
         expect("ru")
         press("s")
         save("ыы", "ru")
-        [index] = [r[2] for r in sources() if r[:2] == ["xkb", "de"]]
-        sp.run(["busctl", "--address=" + os.environ["DBUS_SESSION_BUS_ADDRESS"], "call",
-                "org.Cinnamon", "/org/Cinnamon", "org.Cinnamon", "ActivateInputSourceIndex",
-                "i", str(index)], check=True, timeout=3)
+        saved = "ыы"
+        if "layoutqa.browser=1" in Path("/proc/cmdline").read_text().split():
+            seq += 1
+            firefox(seq, focused)
+            wait(focused, "Xed focus after Firefox")
+            expect("ru")
+            press("s")
+            saved += "ы"
+            save(saved, "ru")
+        set_source("de")
         expect("de")
         time.sleep(.25)
         press("rightshift")
         expect("de")
         press("y")
-        save("ыыz", "de")
+        save(saved + "z", "de")
         cli("stop")
         return
     for lang, char in (("ru", "ы"), ("us", "s")):
