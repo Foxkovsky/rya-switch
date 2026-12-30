@@ -1,4 +1,6 @@
-//! Manual conversion only. No Linux UI, field monitoring or system input.
+//! Shared conversion and word decisions. Host adapters own the UI and focus.
+#[cfg(any(target_os = "windows", test))]
+mod auto;
 #[path = "../src/actions/preview/keyboard.rs"]
 mod keyboard;
 
