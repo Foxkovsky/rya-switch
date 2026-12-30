@@ -44,7 +44,7 @@ def press(vm, name):
 
 def edge(vm, code, down):
     # Synthetic key positions only. No shell, text, file access or host input channel.
-    names = {10: "1", 11: "2", 12: "3", 13: "4", 22: "backspace", 23: "tab", 37: "ctrl",
+    names = {9: "esc", 10: "1", 11: "2", 12: "3", 13: "4", 22: "backspace", 23: "tab", 37: "ctrl",
              48: "apostrophe", 50: "shift", 64: "alt", 65: "spc", 113: "left", 115: "end"}
     for offset, row in [(24, "qwertyuiop"), (38, "asdfghjkl"), (52, "zxcvbnm")]:
         names.update(enumerate(row, offset))
@@ -121,7 +121,7 @@ def main():
     parser.add_argument("--app", action="append", choices=["xed", "code", "velocitty", "writer", "firefox"],
                         help="Отдельный запуск ВМ для каждого указанного приложения")
     parser.add_argument("--system-input", action="append",
-                        choices=["xed", "firefox", "chromium", "code", "qt5", "qt6"],
+                        choices=["xed", "firefox", "chromium", "code", "qt5", "qt6", "chatgpt"],
                         help="Метод IBus в обычном клиенте Wayland. Повторите ключ для нескольких клиентов")
     parser.add_argument("--workspace", help=argparse.SUPPRESS)
     args = parser.parse_args()

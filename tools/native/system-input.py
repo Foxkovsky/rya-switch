@@ -35,6 +35,19 @@ def exercise(name, seat, cli):
         qt = runpy.run_path("/test/check-ibus-qt.py")
         cmd, target = qt["qt_client"](name[-1]), None
         env.update(QT_QPA_PLATFORM="wayland", QT_IM_MODULE="ibus")
+    elif name == "chatgpt":
+        search = runpy.run_path("/test/check-ibus-codex.py")
+        cmd, target = search["command"](runtime / "profile"), None
+        env["CODEX_HOME"] = str(runtime / "codex")
+
+        class SearchSeat(seat):
+            in_field = False
+
+            def focused(self):
+                return (self.process.poll() is None and
+                        search["search_focus"](self.path.read_text(errors="replace"), self.in_field))
+
+        seat = SearchSeat
     elif name == "code":
         cmd, target = apps["command"]("code", "wayland")
         cmd[1:1] = ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"]
@@ -61,6 +74,12 @@ def exercise(name, seat, cli):
             time.sleep(.1)
         time.sleep(1)
         need(k.focused() and k.source() == "us", "Missing initial focus or US layout")
+        if name == "chatgpt":
+            time.sleep(6)
+            k.type([45], [37])
+            k.in_field = True
+            time.sleep(1)
+            test["wait"](k.focused, "Ctrl+K search")
         libraries = Path(f"/proc/{app.pid}/maps").read_text()
         need("liblayout_switcher.so" not in libraries, "Unexpected editor module")
         if name.startswith("qt"):
@@ -70,11 +89,15 @@ def exercise(name, seat, cli):
         try:
             need(current() == test["DEFAULT"], "Unrequested engine change")
             cli("set", "system-input", "true")
-            test["wait"](lambda: "IBus подключён" in cli("status") and current() == test["ENGINE"],
+            # Poll the guest bus first. Spawning CLI processes throughout
+            # a cold Electron/IBus startup can starve the guest's data pipe.
+            test["wait"](lambda: current() == test["ENGINE"] and "IBus подключён" in cli("status"),
                          "active engine")
             time.sleep(.4)
             if name.startswith("qt"):
                 qt["exercise"](k, cli)
+            elif name == "chatgpt":
+                search["exercise"](k, cli, env)
             else:
                 check(name, k, target, cli, test)
         finally:

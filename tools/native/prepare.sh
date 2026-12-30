@@ -49,6 +49,10 @@ if [[ ${2:-} == --system-input ]]; then
     for client in "${@:3}"; do
         case "$client" in
             xed) ;;
+            chatgpt)
+                cp -P /usr/bin/chatgpt usr/bin/
+                cp -L /usr/bin/wl-paste usr/bin/
+                rsync -rltH /usr/lib/chatgpt/ usr/lib/chatgpt/ ;;
             firefox|chromium)
                 cp -L "/usr/bin/$client" usr/bin/
                 rsync -rltH "/usr/lib/$client/" "usr/lib/$client/" ;;
@@ -74,7 +78,7 @@ if [[ ${2:-} == --app ]]; then
     cp /etc/libreoffice/registry/main.xcd rd/files/etc/libreoffice/registry/
 fi
 if [[ ${2:-} == --system-input ]]; then
-    cp "$src/.."/check-{apps,editor,system-input,ibus-qt}.py "$src/system-input.py" rd/files/test/
+    cp "$src/.."/check-{apps,editor,system-input,ibus-qt,ibus-codex}.py "$src/system-input.py" rd/files/test/
 fi
 for directory in integrations icons; do
     if [[ -d "$package/$directory" ]]; then
