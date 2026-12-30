@@ -65,6 +65,11 @@ install -m 755 "$src/init" rd/init
 cp "$src"/{start,guest.py} rd/files/test/
 install -m 755 "$package"/{liblayout_switcher.so,layout-switcher} rd/files/test/package/
 install -m 644 "$package"/{layout-switcher.desktop,install.py,build.json,install.md} rd/files/test/package/
+# A checkout or archive extracted under umask 077 has owner-only modes.
+# The initramfs is owned by root, but /test runs as the guest account qa.
+# Normalize just the guest copies. Leave the host checkout and package alone.
+find rd/files/test -type d -exec chmod 755 {} +
+find rd/files/test -type f -exec chmod a+r {} +
 (
     cd rd/files
     mkdir -p etc/{fonts/conf.d,pam.d,ld.so.conf.d,systemd/system,dbus-1/system.d}

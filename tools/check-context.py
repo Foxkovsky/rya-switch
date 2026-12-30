@@ -261,8 +261,27 @@ def fixture():
     settle(lambda: not window.is_maximized())
     check("ёж🙂", "размер окна", (1, 2))
     require(board.wait_for_text() == "ruk", "Буфер после работы с окнами")
+    if os.environ["GDK_BACKEND"] == "x11":
+        # A fixed-size window has no maximize action in Metacity. The WM
+        # refuses the request without changing the app or its selection.
+        window.set_resizable(False)
+        ready = time.monotonic() + .25
+        settle(lambda: time.monotonic() >= ready)
+        key("b")
+        ready = time.monotonic() + .35
+        settle(lambda: time.monotonic() >= ready)
+        require(focused() and not window.is_maximized() and not other.is_maximized(),
+                "Оконный менеджер изменил размер фиксированного окна")
+        check("ёж🙂", "отказ в развороте", (1, 2))
+        require(board.wait_for_text() == "ruk", "Изменён буфер при отказе в развороте")
+        window.set_resizable(True)
+        print("X11 — разворот окна фиксированного размера отклонён", flush=True)
     key("n")
     settle(lambda: not focused())
+    if os.environ["GDK_BACKEND"] == "x11":
+        settle(lambda: window.get_window().get_state() & Gdk.WindowState.ICONIFIED)
+        require(not other.get_window().get_state() & Gdk.WindowState.ICONIFIED,
+                "Свёрнуто другое окно")
     window.hide()
     window.unmaximize()
     window.deiconify()

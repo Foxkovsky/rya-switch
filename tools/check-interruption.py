@@ -17,7 +17,7 @@ PAIRS = (("ghbdtn", "привет"), ("руддщ", "hello"))
 CORE = ("control", "pause", "password", "window", "end-buffer", "end-selection", "delete-veto")
 EXTRA = ("resume", "readonly", "cursor", "selection", "buffer", "edit", "locked",
          "manual", "undo", "paste", "end-window", "end-cursor", "end-disabled",
-         "paste-veto", "paste-control")
+         "paste-veto", "paste-control", "crash", "restarted")
 
 
 @contextmanager
@@ -144,7 +144,13 @@ def fixture(binary, workspace):
             trace.append("begin")
             try:
                 need(focused() and text(buf) == original and not deleted, "Позднее прерывание")
-                if reason in ("pause", "resume", "paste"):
+                if reason == "crash":
+                    # Only the disposable service spawned by this fixture.
+                    # No PID read from a file, socket or another application.
+                    service.kill()
+                    need(service.wait(timeout=3) == -9 and cli("status") == "Остановлен",
+                         "Служба не остановилась внутри правки")
+                elif reason in ("pause", "resume", "paste"):
                     need(cli("pause").startswith("Пауза") and cli("status").startswith("Пауза"),
                          "Пауза не подтверждена")
                     if reason == "resume":
@@ -214,7 +220,7 @@ def fixture(binary, workspace):
         try:
             press("p" if paste else {"manual": "m", "undo": "u"}.get(reason, "space"))
             result, group = text(buf), source()
-            if reason == "control":
+            if reason in ("control", "restarted"):
                 ok = result == corrected + " " and group == next_source and deleted == [(0, len(original))]
                 positions = (len(corrected) + 1,) * 2, positions[1]
             elif reason == "paste-control":
@@ -226,7 +232,7 @@ def fixture(binary, workspace):
                 ok = result == (corrected if committed else original) and group == first
                 ok = ok and deleted == ([(0, len(original))] if attempted else []) and "returned" not in trace
             else:
-                if reason in ("pause", "resume", "password", "locked"):
+                if reason in ("pause", "resume", "password", "locked", "crash"):
                     expected += " "
                     positions = (len(expected),) * 2, positions[1]
                 ok = result == expected
@@ -254,9 +260,23 @@ def fixture(binary, workspace):
             main.destroy()
 
     with keyboard() as (activate, source):
-        passed = [trial(reason, index, before, after)
-                  for index, (before, after) in enumerate(PAIRS)
-                  for reason in (CORE + EXTRA if index == 0 else CORE)]
+        passed = []
+        for index, (before, after) in enumerate(PAIRS):
+            for reason in (CORE + EXTRA if index == 0 else CORE):
+                if reason != "crash":
+                    passed.append(trial(reason, index, before, after))
+                    continue
+                need(cli("stop") == "Остановлен", "Не остановлен тестовый экземпляр")
+                with sp.Popen([binary, "--serve-headless"]) as service:
+                    try:
+                        settle(lambda: cli("status").endswith(f"PID {service.pid}"))
+                        passed.append(trial(reason, index, before, after))
+                    finally:
+                        if service.poll() is None:
+                            service.kill()
+                        service.wait(timeout=3)
+                        cli("start", "--headless")
+                need(cli("get", "notifications") == "false", "Сброс настроек после сбоя")
     # Report the full matrix before failing, even on a noisy nested desktop.
     Path("interruptions.result").write_text(f"{passed.count(False)} {len(passed)}")
 
@@ -274,7 +294,7 @@ def session(binary, workspace):
     cli("start", "--headless")
     try:
         sp.run([binary, "run", "--", "/usr/bin/python3", "-B", Path(__file__).resolve(), binary,
-                "--workspace", workspace, "--fixture"], check=True, timeout=45)
+                "--workspace", workspace, "--fixture"], check=True, timeout=55)
     finally:
         cli("stop")
 
