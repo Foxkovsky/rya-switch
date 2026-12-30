@@ -54,13 +54,16 @@ fn flag(state: State, x: f32, y: f32, size: usize) -> Rgb {
     }
 }
 
+// The SVG shaft and both arms terminate at the very same tip. Work in
+// 16-unit coordinates, with round caps, for the flag and unknown variants.
 fn running(x: f32, y: f32, paused: bool) -> bool {
     if paused {
         return rounded(x.abs() - 1.2, y, 0.72, 1.72, 0.34);
     }
-    // Round caps on the shaft and the two segments of the arrowhead.
-    let d = ((1.85 - x + y.abs()) * 0.5).clamp(0., 1.28);
-    rounded(x, y, 2.35, 0.56, 0.55) || (x - 1.85 + d).powi(2) + (y.abs() - d).powi(2) < 0.35
+    let tip = 2.125;
+    let d = ((tip - x + y.abs()) * 0.5).clamp(0., 1.15);
+    rounded(x, y, tip + 0.54, 0.54, 0.54)
+        || (x - tip + d).powi(2) + (y.abs() - d).powi(2) <= 0.54 * 0.54
 }
 
 fn mode(x: f32, y: f32, automatic: bool) -> bool {
@@ -75,20 +78,25 @@ fn mode(x: f32, y: f32, automatic: bool) -> bool {
 fn sample(state: State, x: f32, y: f32, size: usize) -> Rgb {
     let known = matches!(state.layout, "RU" | "EN");
     let show_flag = state.flags && known;
-    let (run_y, mode_y) = if show_flag {
-        (12.65, 12.65)
-    } else {
-        (3.5, 12.5)
-    };
-    let sign = if state.layout == "EN" && !show_flag {
-        -1.
-    } else {
-        1.
-    };
-    if running(sign * (x - 11.3), y - run_y, state.paused) {
+    if known && !show_flag {
+        // Only the two indicator corners reach this function. The active
+        // arrow is preserved from the logo; pause replaces it in place.
+        let left = x < 8.;
+        let (cx, cy) = if left { (4.875, 12.22) } else { (11.125, 3.78) };
+        let active = left == (state.layout == "EN");
+        if active && state.paused && running(x - cx, y - cy, true) {
+            return if left { MINT } else { AMBER };
+        }
+        if !active && !state.auto && mode(x - cx, y - cy, false) {
+            return if left { MINT } else { AMBER };
+        }
+        return background(x, y);
+    }
+    let run_y = if show_flag { 12.65 } else { 3.78 };
+    if running(x - 11.125, y - run_y, state.paused) {
         return AMBER;
     }
-    if mode(x - 4.7, y - mode_y, state.auto) {
+    if mode(x - 4.875, y - 12.65, state.auto) {
         return MINT;
     }
     if show_flag {
@@ -122,11 +130,15 @@ impl State {
             let x = ((index % size) as f32 + 0.5) * 16. / size as f32;
             let y = ((index / size) as f32 + 0.5) * 16. / size as f32;
             let left = x < 8.;
-            // The original arrows and glyphs are separated by a narrow gap.
-            if letters && if left { y < 10.31 } else { y > 5.69 } {
-                if left != (self.layout == "EN") {
+            let active = left == (self.layout == "EN");
+            // Copy the active half directly, preserving the approved artwork
+            // even where a 16px glyph and the arrow share antialiased edges.
+            let indicator = if left { y >= 10.31 } else { y <= 5.69 };
+            let replace_arrow = if active { self.paused } else { !self.auto };
+            if letters && !(indicator && replace_arrow) {
+                if !active {
                     for (ch, bg) in px[..3].iter_mut().zip(background(x, y)) {
-                        *ch = ((bg as u16 * 7 + *ch as u16 * 3) / 10) as u8;
+                        *ch = ((bg as u16 * 6 + *ch as u16 * 4) / 10) as u8;
                     }
                 }
                 continue;
@@ -179,6 +191,34 @@ mod tests {
                 )
             })
         })
+    }
+
+    #[test]
+    fn active_letter_and_arrow_match_the_logo_pixel_for_pixel() {
+        for size in SIZES {
+            let logo = crate::brand::rgba(size);
+            for layout in ["EN", "RU"] {
+                let state = State {
+                    layout,
+                    auto: true,
+                    ..State::default()
+                };
+                let active = state.pixels(size);
+                let mut dimmed = 0;
+                for (i, (source, rendered)) in
+                    logo.chunks_exact(4).zip(active.chunks_exact(4)).enumerate()
+                {
+                    assert_eq!(rendered[3], source[3]);
+                    if (i % size < size / 2) == (layout == "EN") {
+                        assert_eq!(rendered, source, "{layout} at {size}px");
+                    } else if source[3] != 0 && source[1] > 170 {
+                        assert!(rendered[1] < source[1]);
+                        dimmed += 1;
+                    }
+                }
+                assert!(dimmed > 0);
+            }
+        }
     }
 
     #[test]
