@@ -5,14 +5,35 @@
 #include <stdlib.h>
 #include <wchar.h>
 #include "rya.h"
+#include "auto.h"
 
 _Static_assert(sizeof(wchar_t) == 2, "Windows UTF-16 wchar_t required");
 #define MAX_UNITS (16u * 1024u * 1024u)
 #define S(v) MulDiv((v), (int)g_dpi, 96)
-enum { ID_EN_RU = 1001, ID_RU_EN, ID_COPY, ID_MAC, ID_GB, ID_INPUT, ID_OUTPUT };
+enum { ID_EN_RU = 1001, ID_RU_EN, ID_COPY, ID_MAC, ID_GB, ID_INPUT, ID_OUTPUT, ID_AUTO };
 static HINSTANCE g_inst;
-static HWND g_input, g_output, g_source, g_result, g_to_ru, g_to_en, g_copy, g_mac, g_gb, g_status;
-static BOOL g_test, g_failed;
+static HWND g_auto, g_input, g_output, g_source, g_result, g_to_ru, g_to_en, g_copy, g_mac, g_gb, g_status;
+static BOOL g_test, g_failed, g_enabled;
+enum { AUTO_TIMER = 1 };
+
+static void stop_auto(HWND hwnd) {
+    g_enabled = FALSE;
+    KillTimer(hwnd, AUTO_TIMER);
+    rya_stop();
+}
+
+static void toggle_auto(HWND hwnd) {
+    if (g_enabled) {
+        stop_auto(hwnd);
+    } else if (rya_start() && SetTimer(hwnd, AUTO_TIMER, 32, NULL)) {
+        g_enabled = TRUE;
+    } else {
+        stop_auto(hwnd);
+        CheckDlgButton(hwnd, ID_AUTO, BST_UNCHECKED);
+        MessageBoxW(hwnd, L"Не удалось включить автопереключение.", L"RЯ Switch", MB_ICONERROR);
+    }
+    SetWindowTextW(hwnd, g_enabled ? L"RЯ Switch · Авто включено" : L"RЯ Switch");
+}
 static HFONT g_font;
 static UINT g_dpi = 96;
 #define E_ALLOC L"Недостаточно памяти для обработки текста."
@@ -78,8 +99,9 @@ static void layout(HWND hwnd) {
     GetClientRect(hwnd, &rc);
     int m = S(18), gap = S(12), col = (rc.right - 2*m - gap) / 2;
     int right = m + col + gap, top = m + S(24), button = S(34);
-    int by = rc.bottom - m - button, height = by - gap - top;
+    int by = rc.bottom - m - button - S(40), height = by - gap - top;
     int half = (col - gap) / 2;
+    MoveWindow(g_auto, m, by + button + gap, rc.right - 2*m, S(24), TRUE);
     MoveWindow(g_source, m, m, half, S(22), TRUE);
     MoveWindow(g_result, right, m, half, S(22), TRUE);
     MoveWindow(g_mac, m + half, m, col - half, S(20), TRUE);
@@ -137,7 +159,10 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g_mac = add(hwnd, L"BUTTON", L"Русская (Mac)", WS_TABSTOP | BS_AUTOCHECKBOX, ID_MAC);
         g_gb = add(hwnd, L"BUTTON", L"Английская (GB)", WS_TABSTOP | BS_AUTOCHECKBOX, ID_GB);
         g_status = add(hwnd, L"STATIC", L"", SS_LEFT | SS_ENDELLIPSIS, 0);
-        if (!g_input || !g_output || !g_source || !g_result || !g_to_ru || !g_to_en ||
+        g_auto = add(hwnd, L"BUTTON",
+            L"Автопереключение RU ↔ EN в других приложениях после пробела",
+            WS_TABSTOP | BS_AUTOCHECKBOX, ID_AUTO);
+        if (!g_auto || !g_input || !g_output || !g_source || !g_result || !g_to_ru || !g_to_en ||
             !g_mac || !g_gb || !g_copy || !g_status) return -1;
         SendMessageW(g_input, EM_SETLIMITTEXT, MAX_UNITS - 1, 0);
         SendMessageW(g_output, EM_SETLIMITTEXT, MAX_UNITS - 1, 0);
@@ -161,6 +186,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         size->ptMinTrackSize.y = S(340);
         return 0;
     }
+    case WM_TIMER:
+        if (wp == AUTO_TIMER && g_enabled) rya_tick();
+        return 0;
     case WM_COMMAND: {
         int id = LOWORD(wp), event = HIWORD(wp);
         if (id == ID_INPUT && (event == EN_CHANGE || event == EN_MAXTEXT || event == EN_ERRSPACE)) {
@@ -168,6 +196,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (event != EN_CHANGE) fail(hwnd, event == EN_MAXTEXT ? E_LONG : E_ALLOC);
         }
         if (event != BN_CLICKED) return 0;
+        if (id == ID_AUTO && (HWND)lp == g_auto) toggle_auto(hwnd);
         if (id == ID_GB || id == ID_MAC) invalidate();
         if (id == ID_COPY) copy_edit(hwnd, g_output);
         if (id == ID_EN_RU || id == ID_RU_EN) {
@@ -179,6 +208,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_DESTROY:
+        stop_auto(hwnd);
         if (g_font) DeleteObject(g_font);
         PostQuitMessage(0);
         return 0;
@@ -200,6 +230,11 @@ static BOOL example(LPCWSTR input, HWND button, LPCWSTR expected) {
 }
 
 static int self_test(void) {
+    if (g_enabled || IsDlgButtonChecked(GetParent(g_auto), ID_AUTO)) return 5;
+    SendMessageW(g_auto, BM_CLICK, 0, 0);
+    if (!g_enabled) return 6;
+    SendMessageW(g_auto, BM_CLICK, 0, 0);
+    if (g_enabled) return 7;
     if (!example(L"Ghbdtn? vbh!\r\n🙂", g_to_ru, L"Привет, мир!\r\n🙂") ||
         !example(L"кгые", g_to_en, L"rust")) return 2;
     SendMessageW(g_mac, BM_CLICK, 0, 0);

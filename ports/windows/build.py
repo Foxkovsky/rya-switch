@@ -57,8 +57,12 @@ def main():
         libs = ["librya.a", "-lkernel32", "-lntdll", "-luserenv", "-lws2_32", "-ldbghelp",
                 "-lbcrypt", "-ladvapi32"]
         run(cc, *flags, PORTS / "check.c", *libs, "-o", out / "check.exe")
-        run(cc, *flags, "-mwindows", "-municode", HERE / "main.c", "rya.o", *libs,
-            "-luser32", "-lgdi32", "-o", out / "rya-switch.exe")
+        run(cc, *flags, "-municode", HERE / "test-words.c", HERE / "spell.c", *libs,
+            "-lole32", "-luuid", "-o", out / "test-words.exe")
+        adapter = [HERE / "auto.c", HERE / "spell.c", *libs, "-luser32", "-lgdi32", "-lole32", "-luuid"]
+        run(cc, *flags, "-municode", HERE / "test-fields.c", *adapter, "-o", out / "test-fields.exe")
+        run(cc, *flags, "-mwindows", "-municode", HERE / "main.c", "rya.o", *adapter,
+            "-o", out / "rya-switch.exe")
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ on:
     paths:
       - 'ports/**'
       - 'src/actions/preview/keyboard.rs'
+      - 'src/actions/preview/decision.rs'
       - 'assets/icons/hicolor/**'
       - '.github/workflows/ports.yml'
 
@@ -29,6 +30,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'rya'
           python ports/windows/build.py $out
           & "$out/check.exe"
+          & "$out/test-words.exe"
           $check = Start-Process -FilePath "$out/rya-switch.exe" -ArgumentList '--self-test' -Wait -PassThru
           if ($check.ExitCode -ne 0) { throw "Win32 self-test failed ($($check.ExitCode))" }
 
