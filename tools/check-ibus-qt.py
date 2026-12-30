@@ -156,7 +156,7 @@ def exercise(k, cli, *, bypass=False, proxy=False):
         verify(2, text, lang, "QTextEdit · короткие слова")
         if text == "а тут ":
             k.prepare(1)
-            k.type([44, 57, 44, 65, 43, 41, 59, 44, 57, 41, 28, 57, 65])
+            k.type([44, 29, 44, 65, 43, 41, 59, 44, 57, 41, 28, 57, 65])
             verify(2, "а тут оно работает ", "ru", "Продолжение вопроса")
         if text == "rust ":
             k.prepare(0)
