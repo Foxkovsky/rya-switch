@@ -272,9 +272,12 @@ def exercise(service, editor, binding, cli, active, press, tracer,
         cli("set", "search-engine", engine)
         cli("status")  # reload through the running service
         select_text()
+        verify_query(engine, QUERY)
+        close(editor)  # cancel an identical request for this specific destination
+        select_text()
         confirm(engine, QUERY)
         close(editor)
-        print(engine, expected[-1], flush=True)
+        print(engine, "отмена — 0, подтверждение — 1", expected[-1], flush=True)
 
     document()
     select_text()

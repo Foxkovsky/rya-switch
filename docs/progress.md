@@ -78,7 +78,13 @@ python3 -B tests/quality/test_score.py -v
 
 В Xed при медленном открытии поиска через Super+S выделение могло замениться буквой. В 0.4.1 исправили этот сбой и сравнили сохранённый документ целиком. Прошли 62 теста Rust и [прогоны в пяти приложениях](applications.md#повтор-на-041). Шесть сессий DeepSeek через CommandCode в OpenCode выполнили 22 запуска, включая проверки файлов, повторные прогоны и переход с 0.4.0 на 0.4.1.
 
-Закрыта 41 задача из 45. Остаются [дневник № 20](https://github.com/Foxkovsky/layout-switcher/issues/20), [внешние действия № 21](https://github.com/Foxkovsky/layout-switcher/issues/21), [полная приёмка № 36](https://github.com/Foxkovsky/layout-switcher/issues/36) и [передача № 37](https://github.com/Foxkovsky/layout-switcher/issues/37). Матрица содержит результаты разных версий и уровней проверки.
+К выпуску 0.4.1 закрыта 41 задача из 45. На тот момент оставались [дневник № 20](https://github.com/Foxkovsky/layout-switcher/issues/20), [внешние действия № 21](https://github.com/Foxkovsky/layout-switcher/issues/21), [полная приёмка № 36](https://github.com/Foxkovsky/layout-switcher/issues/36) и [передача № 37](https://github.com/Foxkovsky/layout-switcher/issues/37). Матрица содержит результаты разных версий и уровней проверки.
+
+## 0.5.0 · Дневник и внешние действия
+
+**30 декабря 2026 года.** Для [№ 20](https://github.com/Foxkovsky/layout-switcher/issues/20) проверили три способа записи из GTK 3, просмотр, защиту, очистку и отзыв разрешений на двух профилях. Для [№ 21](https://github.com/Foxkovsky/layout-switcher/issues/21) сверили восемь адресатов поиска и черновик письма. Оба системных обработчика заменяли контролируемыми получателями. В [протоколе 0.5.0](diary-actions.md) приведены точные аргументы, снимки окон, ограничения и контрольные суммы.
+
+В матрице пройден 41 сценарий из 51 в указанной области. Следующие задачи — [полная приёмка № 36](https://github.com/Foxkovsky/layout-switcher/issues/36) и [передача № 37](https://github.com/Foxkovsky/layout-switcher/issues/37). При финальной проверке нужно заново сопоставить требования с одной конкретной сборкой.
 
 ## Как фиксировать следующие результаты
 
