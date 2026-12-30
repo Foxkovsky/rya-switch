@@ -21,6 +21,8 @@ KEY_CLASS = "[A-Za-zА-Яа-яЁё" + re.escape(LETTER_KEYS) + "]"
 WORD_KEY = re.compile(KEY_CLASS)
 WORD = re.compile(r"(?:^|\s)(" + KEY_CLASS + r"{1,64}[!?]*)\Z")
 CTRL_ALT = I.ModifierType.CONTROL_MASK | I.ModifierType.MOD1_MASK
+INITIALS = ("b", "d", "f")
+CONTEXT_WORDS = (*INITIALS, "jn")
 MODIFIERS = CTRL_ALT | I.ModifierType.SHIFT_MASK | I.ModifierType.MOD5_MASK | I.ModifierType.SUPER_MASK | I.ModifierType.MOD4_MASK
 EXCLUDED = {"layout-switcher", "gnome-terminal-server", "x-terminal-emulator", "tilix",
             "konsole", "xterm", "kitty", "alacritty", "velocitty", "xfce4-terminal",
@@ -72,7 +74,7 @@ def current():
 
 def script(word):
     word = word.rstrip("!?,.:;")
-    if word.lower() in {"class", "const", "return", "print", "план", "диск", "вариант",
+    if word.lower() in {"class", "function", "функция", "кнопка", "const", "return", "print", "план", "диск", "вариант",
                         "буква", "клавиша", "переменная", "витамин"}:
         return "x"
     if re.fullmatch("[А-Яа-яЁё]+", word):
@@ -265,7 +267,7 @@ class Engine(I.Engine):
             manual = mods == CTRL_ALT
             recent = self.hint[2] if self.hint else ("" if self.fresh else "x")
             result = request(self.app, "manual" if manual else "space", word, self.session,
-                             recent if not manual and word.partition(" ")[0] in ("b", "d", "jn") else "")
+                             recent if not manual and word.partition(" ")[0] in CONTEXT_WORDS else "")
             if not self.focused():
                 self.boundary = False
                 self.forget()
@@ -473,7 +475,7 @@ class Engine(I.Engine):
                     session = span[4]
         if BUS.current_input_context() != self.path:
             return False
-        recent = recent_scripts(body[:-len(word)]) if op == "space" and word.partition(" ")[0] in ("b", "d", "jn") else ""
+        recent = recent_scripts(body[:-len(word)]) if op == "space" and word.partition(" ")[0] in CONTEXT_WORDS else ""
         result = request(self.app, op, word, session, recent)
         if not result:
             return False
@@ -496,7 +498,7 @@ class Engine(I.Engine):
             end = pos - count + len(new)
             sent = (value[max(0, end - 66):pos-count] + new)[-66:]
             reverse = "undo"
-            if word.startswith(("b ", "d ")):
+            if word[:1] in INITIALS and word[1:2] == " ":
                 reverse = "undo-prefix" if word[2:] == replacement[2:] else "undo-pair"
             self.undo = (end, hash(sent), time.monotonic() + 8, epoch, len(replacement), reverse)
             Engine.last_edit = (self.path, self.app, self.undo)

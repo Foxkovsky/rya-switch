@@ -30,7 +30,8 @@ pub(super) fn quote_start(phrase: &str) -> bool {
 }
 
 fn initial(word: &str, recent: &str) -> bool {
-    matches!(word, "b" | "d") && (recent.is_empty() || recent.ends_with('r') || recent == "rre")
+    matches!(word, "b" | "d" | "f")
+        && (recent.is_empty() || recent.ends_with('r') || recent == "rre")
 }
 
 /// Empty output on the private IBus channel means "still composing".
@@ -56,15 +57,46 @@ pub(crate) fn leading_pair(cfg: &Config, head: &str, tail: &str, recent: &str) -
         || cfg.rule(head).is_some()
         || tail.is_empty()
         || tail.chars().count() > 48
-        || cfg.rule(tail).is_some()
+        || cfg.rule(tail) == Some("keep")
+        || super::expansion(cfg, head, "EN")
+        || super::expansion(cfg, tail, "EN")
     {
         return None;
     }
     let word = tail.trim_end_matches(MARKS);
-    if word.chars().count() < 2 || cfg.rule(word).is_some() {
+    if word.chars().count() < 2 || cfg.rule(word) == Some("keep") {
         return None;
     }
-    let right = if word.chars().all(russian) && word.chars().skip(1).all(char::is_lowercase) {
+    // In a short phrase the second word can be ambiguous by itself.
+    // Keep dictionary, case and explicit rule checks on both sides.
+    let short = (matches!(head, "b" | "f")
+        && word.len() == 3
+        && word.bytes().all(|c| c.is_ascii_lowercase())
+        && cfg.rule(tail).is_none()
+        && cfg.rule(word).is_none())
+    .then(|| convert(cfg, word, "EN"))
+    .filter(|s| {
+        matches!(
+            s.as_str(),
+            "тут"
+                | "там"
+                | "вот"
+                | "как"
+                | "где"
+                | "так"
+                | "что"
+                | "кто"
+                | "нам"
+                | "вам"
+        )
+    })
+    .filter(|s| recognition::accepts_in_phrase(cfg, word, s));
+    let right = if let Some(mapped) = short {
+        mapped + &tail[word.len()..]
+    } else if word.chars().all(russian)
+        && word.chars().skip(1).all(char::is_lowercase)
+        && cfg.rule(word).is_none()
+    {
         tail.to_owned()
     } else {
         // Use the ordinary recognizer, including a final comma for Б. The
@@ -80,7 +112,7 @@ pub(crate) fn leading_pair(cfg: &Config, head: &str, tail: &str, recent: &str) -
         }
         mapped
     };
-    let left = if head == "b" { "и" } else { "в" };
+    let left = convert(cfg, head, "EN");
     Some(format!("{left} {right}"))
 }
 

@@ -23,20 +23,41 @@ const RU_MAC: &str = concat!(
     ">!\"№%:,.;()_+ЙЦУКЕНГШЩЗХЪЁФЫВАПРОЛДЖЭЯЧСМИТЬБЮ?"
 );
 
+// Build each layout/direction once. Do not scan both keyboard rows again
+// for every letter of every word. Unknown Unicode scalars pass through.
 fn convert(cfg: &Config, input: &str, from: &str) -> String {
-    let ru = if cfg.get("layout-ru") == "ru_mac" {
-        RU_MAC
-    } else {
-        RU
-    };
-    let en = if cfg.get("layout-en") == "gb" { GB } else { US };
-    let (src, dst) = if from == "RU" { (ru, en) } else { (en, ru) };
+    use std::sync::OnceLock;
+    fn slot(ch: char) -> Option<usize> {
+        match ch {
+            '\0'..='\u{7f}' => Some(ch as usize),
+            'Ё'..='ё' => Some(128 + ch as usize - 'Ё' as usize),
+            '£' => Some(209),
+            '¬' => Some(210),
+            '№' => Some(211),
+            _ => None,
+        }
+    }
+    static MAPS: [OnceLock<[char; 212]>; 8] = [const { OnceLock::new() }; 8];
+    let mac = cfg.get("layout-ru") == "ru_mac";
+    let gb = cfg.get("layout-en") == "gb";
+    let reverse = from == "RU";
+    let index = 4 * usize::from(mac) + 2 * usize::from(gb) + usize::from(reverse);
+    let map = MAPS[index].get_or_init(|| {
+        let ru = if mac { RU_MAC } else { RU };
+        let en = if gb { GB } else { US };
+        let (src, dst) = if reverse { (ru, en) } else { (en, ru) };
+        let mut table = ['\0'; 212];
+        for (key, value) in src.chars().zip(dst.chars()) {
+            table[slot(key).expect("physical keyboard key")] = value;
+        }
+        table
+    });
     input
         .chars()
         .map(|ch| {
-            src.chars()
-                .zip(dst.chars())
-                .find_map(|(a, b)| (ch == a).then_some(b))
+            slot(ch)
+                .map(|i| map[i])
+                .filter(|v| *v != '\0')
                 .unwrap_or(ch)
         })
         .collect()
@@ -152,6 +173,9 @@ pub(crate) fn recent_scripts(prefix: &str) -> String {
             if matches!(
                 word.to_lowercase().as_str(),
                 "class"
+                    | "function"
+                    | "функция"
+                    | "кнопка"
                     | "const"
                     | "return"
                     | "print"
@@ -257,12 +281,12 @@ fn token(cfg: &Config, part: &str, layout: &mut &'static str, recent: &str) -> S
             && let Some(full) = candidate
         {
             let extended = convert(cfg, full, source);
-            if recognition::accepts(full, &extended, source) {
+            if recognition::accepts(cfg, full, &extended, source) {
                 *layout = other(source);
                 return normalize_case(cfg, &extended) + &part[full.len()..];
             }
         }
-        if rule == Some("switch") || recognition::accepts(word, &converted, source) {
+        if rule == Some("switch") || recognition::accepts(cfg, word, &converted, source) {
             *layout = other(source);
             return normalize_case(cfg, &converted) + suffix;
         }
@@ -309,14 +333,14 @@ pub(crate) fn preview_with_context(
             let hint = if !result.is_empty()
                 && matches!(
                     part.trim_end_matches(['!', '?', '.', ',', ':', ';']),
-                    "b" | "d" | "jn"
+                    "b" | "d" | "f" | "jn"
                 ) {
                 context = format!("{recent}{}", recent_scripts(&result));
                 &context[context.len().saturating_sub(3)..]
             } else {
                 recent
             };
-            if matches!(part, "b" | "d")
+            if matches!(part, "b" | "d" | "f")
                 && separator == " "
                 && let Some(after) = spaces.split_whitespace().next()
                 && let Some(pair) = leading_pair(cfg, part, after, hint)
@@ -360,6 +384,7 @@ mod tests {
                 cfg.options.insert("layout-ru".into(), ru_key.into());
                 assert_eq!(convert(&cfg, en, "EN"), ru);
                 assert_eq!(convert(&cfg, ru, "RU"), en);
+                assert_eq!(convert(&cfg, "🙂Ї\t\nі", "RU"), "🙂Ї\t\nі");
             }
         }
         assert_eq!(convert(&cfg, "£#@^", "EN"), "№ёЭ,");
@@ -507,6 +532,98 @@ mod tests {
 #[cfg(test)]
 mod short_input {
     use super::*;
+    #[test]
+    fn short_tech_names_and_initial_a() {
+        let mut cfg = Config::default();
+        for (src, dst) in [
+            ("кгые", "rust"),
+            ("Кгые", "Rust"),
+            ("кгые быстрый.", "rust быстрый."),
+            ("f nen оно работает?", "а тут оно работает?"),
+            ("f nen,", "а тут,"),
+            ("b nen", "и тут"),
+            ("f nfv", "а там"),
+            ("f как", "а как"),
+            ("f rfr", "а как"),
+        ] {
+            assert_eq!(preview(&cfg, src, "EN", false).0, dst, "{src}");
+        }
+        for src in [
+            "f",
+            "F",
+            "nen",
+            "f test",
+            "function f nen",
+            "функция f тут",
+            "кнопка f тут",
+            "git f nen",
+            "ctrl f тут",
+            "f = 42",
+            "f nen.py",
+            "кгые.rs",
+            "КГЫЕ",
+            "кГые",
+            "кгые42",
+            "rust",
+            "Rust",
+            "Чай",
+            "сфе",
+        ] {
+            assert_eq!(preview(&cfg, src, "RU", false).0, src, "{src}");
+        }
+        for word in ["кгые", "nen"] {
+            cfg.lists
+                .entry("rules".into())
+                .or_default()
+                .insert(word.into(), "keep".into());
+        }
+        assert_eq!(preview(&cfg, "кгые", "RU", false).0, "кгые");
+        assert_eq!(preview(&cfg, "f nen", "EN", false).0, "f nen");
+        cfg.lists
+            .get_mut("rules")
+            .unwrap()
+            .insert("nen".into(), "switch".into());
+        assert_eq!(preview(&cfg, "f nen", "EN", false).0, "а тут");
+        cfg.lists
+            .entry("expansions".into())
+            .or_default()
+            .insert("nen".into(), "сокращение".into());
+        assert_eq!(preview(&cfg, "f nen", "EN", false).0, "f сокращение");
+        cfg.lists.remove("expansions");
+        cfg.options.insert("auto".into(), "false".into());
+        assert_eq!(preview(&cfg, "f nen", "EN", false).0, "f nen");
+    }
+
+    #[test]
+    fn explicit_dictionary_words_stay_local_and_reversible() {
+        let mut cfg = Config::default();
+        assert_eq!(preview(&cfg, "яшп", "RU", false).0, "яшп");
+        cfg.lists.entry("words".into()).or_default().extend([
+            ("zig".into(), "EN".into()),
+            ("тут".into(), "RU".into()),
+            ("рук".into(), "RU".into()),
+        ]);
+        for (src, dst) in [
+            ("яшп", "zig"),
+            ("Яшп", "Zig"),
+            ("nen", "тут"),
+            ("zig", "zig"),
+            ("her", "her"),
+            ("яшп.test", "яшп.test"),
+            ("яшп42", "яшп42"),
+            ("яШп", "яШп"),
+        ] {
+            assert_eq!(preview(&cfg, src, "RU", false).0, dst, "{src}");
+        }
+        cfg.lists
+            .entry("rules".into())
+            .or_default()
+            .insert("яшп".into(), "keep".into());
+        assert_eq!(preview(&cfg, "яшп", "RU", false).0, "яшп");
+        cfg.options.insert("auto".into(), "false".into());
+        assert_eq!(preview(&cfg, "nen", "EN", false).0, "nen");
+    }
+
     #[test]
     fn leading_letters_wait_for_evidence_to_the_right() {
         let mut cfg = Config::default();

@@ -102,12 +102,43 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 pub(super) fn load(dir: &Path) -> Result<Config, String> {
-    let Some(bytes) = read(&dir.join(CONFIG))? else {
+    decode(read(&dir.join(CONFIG))?.as_deref())
+}
+
+fn decode(bytes: Option<&[u8]>) -> Result<Config, String> {
+    let Some(bytes) = bytes else {
         return Ok(Config::default());
     };
-    let config: Config = serde_json::from_slice(&bytes).map_err(|_| INVALID)?;
+    let config: Config = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
     config.validate()?;
     Ok(config)
+}
+
+/// Polling and the IBus worker keep the last validated profile. Compare
+/// actual bytes, so same-length edits and invalid replacements are noticed
+/// immediately, without rebuilding a dictionary on every key event.
+#[derive(Default)]
+pub(crate) struct ProfileChanges {
+    previous: Option<Vec<u8>>,
+}
+
+impl ProfileChanges {
+    pub(crate) fn poll(&mut self) -> Result<Option<Config>, String> {
+        self.update(read(&storage_dir()?.join(CONFIG))?)
+    }
+
+    fn update(&mut self, current: Option<Vec<u8>>) -> Result<Option<Config>, String> {
+        if self.previous == current {
+            return Ok(None);
+        }
+        let cfg = decode(current.as_deref())?;
+        self.previous = current;
+        Ok(Some(cfg))
+    }
+
+    pub(crate) fn unchanged(&self) -> Result<bool, String> {
+        Ok(self.previous == read(&storage_dir()?.join(CONFIG))?)
+    }
 }
 
 fn encode(value: &impl Serialize) -> Result<Vec<u8>, String> {
@@ -251,6 +282,26 @@ pub(super) fn save(dir: &Path, config: &Config, autostart: bool) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_changes_are_checked_by_content_and_never_accept_invalid_bytes() {
+        let mut watcher = ProfileChanges::default();
+        let first = br#"{"options":{},"lists":{"words":{"zig":"EN"}}}"#.to_vec();
+        let next = br#"{"options":{},"lists":{"words":{"nim":"EN"}}}"#.to_vec();
+        assert!(
+            watcher
+                .update(Some(first.clone()))
+                .unwrap()
+                .unwrap()
+                .learned("zig")
+        );
+        assert!(watcher.update(Some(first)).unwrap().is_none());
+        for _ in 0..2 {
+            assert!(watcher.update(Some(b"broken".to_vec())).is_err());
+        }
+        assert!(watcher.update(Some(next)).unwrap().unwrap().learned("nim"));
+        assert_eq!(watcher.update(None).unwrap(), Some(Config::default()));
+    }
 
     #[test]
     fn desktop_command_quotes_both_levels_and_rejects_control_characters() {

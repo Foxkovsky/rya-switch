@@ -39,6 +39,7 @@ const HELP: &str = r#"RЯ Switch · RU ↔ EN
   layout-switcher check [EN|RU]                Проверить слово из stdin
   layout-switcher config                       Сводка без пользовательских строк
   layout-switcher keys                         Имена параметров и списков
+  layout-switcher learn СЛОВО                  Запомнить правильное написание для проверки раскладки
   layout-switcher shortcuts                    Добавить недостающие сочетания
   layout-switcher get КЛЮЧ | set КЛЮЧ ЗНАЧЕНИЕ | reset КЛЮЧ
   layout-switcher list СПИСОК | put СПИСОК КЛЮЧ ЗНАЧЕНИЕ | remove СПИСОК КЛЮЧ
@@ -106,7 +107,7 @@ pub fn run() -> ExitCode {
             ("shortcuts", [])
             | (
                 "config" | "get" | "set" | "reset" | "list" | "put" | "remove" | "export"
-                | "import",
+                | "import" | "learn",
                 _,
             ) => config::command(&args),
             ("shell", [shell]) if shell == "bash" => Ok(include_str!("readline.bash").into()),

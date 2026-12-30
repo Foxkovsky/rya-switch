@@ -146,6 +146,33 @@ def exercise(k, cli, *, bypass=False, proxy=False):
     else:
         k.type([30], [37, 64])
         verify(2, "abx1 ghbdtn ghbdtn ", "us", "Ctrl+Alt+U")
+    for group, keys, text, lang in [
+            (0, [41, 65, 57, 26, 57, 65], "а тут ", "ru"),
+            (0, [41, 65, 28, 26, 39, 28, 65], "f test ", "us"),
+            (1, [27, 30, 39, 28, 65], "rust ", "us")]:
+        k.prepare(group)
+        clear()
+        k.type(keys)
+        verify(2, text, lang, "QTextEdit · короткие слова")
+        if text == "а тут ":
+            k.prepare(1)
+            k.type([44, 57, 44, 65, 43, 41, 59, 44, 57, 41, 28, 57, 65])
+            verify(2, "а тут оно работает ", "ru", "Продолжение вопроса")
+        if text == "rust ":
+            k.prepare(0)
+            k.type([59, 39, 54, 57, 43, 39, 24, 65])
+            verify(2, "rust быстрый ", "ru", "Обратная смена после rust")
+    cli("learn", "zig")
+    k.prepare(1)
+    clear()
+    k.type([52, 31, 42, 65])
+    verify(2, "zig ", "us", "Личный словарь без перезапуска")
+    cli("remove", "words", "zig")
+    k.prepare(1)
+    clear()
+    k.type([52, 31, 42, 65])
+    verify(2, "яшп ", "ru", "Удаление слова без перезапуска")
+    k.prepare(0)
     clear()
     k.type(apps["GHBDTN"])
     k.type([44], [37, 64])

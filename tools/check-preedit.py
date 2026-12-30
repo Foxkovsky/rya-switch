@@ -44,6 +44,7 @@ class Composition(unittest.TestCase):
     def test_only_script_markers_for_short_words(self):
         classify = source["recent_scripts"]
         self.assertEqual(classify("я работаю в codex "), "rre")
+        self.assertEqual(classify("функция кнопка function "), "xxx")
         for phrase in ("я пишу a ", "мой выбор plan ", "я пишу class ", "тут план ", "я пишу x+y "):
             self.assertEqual(classify(phrase)[-1], "x")
         c = self.client

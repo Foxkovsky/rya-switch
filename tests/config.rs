@@ -8,6 +8,43 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 struct Profile(PathBuf);
 
+#[test]
+fn learn_validates_and_round_trips_personal_words() {
+    let p = Profile::new();
+    assert!(p.ok(&["learn", "Zig"]).contains("яшп"));
+    assert!(p.ok(&["learn", "рук"]).contains("switch"));
+    p.ok(&["remove", "words", "Рук"]);
+    p.ok(&["learn", "zig"]);
+    p.ok(&["learn", "тут"]);
+    let before = p.ok(&["list", "words"]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&before).unwrap(),
+        serde_json::json!({"zig":"EN","тут":"RU"})
+    );
+    for bad in [
+        "x",
+        "ab",
+        "тест word",
+        "rя",
+        "rust.rs",
+        "zig2",
+        "@foo",
+        "https://rust",
+        "",
+    ] {
+        p.fail(&["learn", bad]);
+    }
+    p.fail(&["put", "words", "rust", "RU"]);
+    p.fail(&["learn", &"z".repeat(49)]);
+    assert_eq!(before, p.ok(&["list", "words"]));
+    let path = p.0.join("profile.json");
+    p.ok(&["export", path.to_str().unwrap()]);
+    p.ok(&["remove", "words", "zig"]);
+    assert!(!p.ok(&["list", "words"]).contains("zig"));
+    p.ok(&["import", path.to_str().unwrap()]);
+    assert_eq!(before, p.ok(&["list", "words"]));
+}
+
 impl Profile {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);

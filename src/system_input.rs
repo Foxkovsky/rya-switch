@@ -119,6 +119,7 @@ fn launch(state: Arc<AtomicU8>) -> std::io::Result<(Child, UnixStream)> {
         .name("ibus".into())
         .spawn(move || {
             let mut pending: Option<(String, &str, Instant)> = None;
+            let mut profile = InputProfile::default();
             loop {
                 let mut line = String::new();
                 if pipe.by_ref().take(4097).read_line(&mut line).is_err()
@@ -147,7 +148,7 @@ fn launch(state: Arc<AtomicU8>) -> std::io::Result<(Child, UnixStream)> {
                 pending = None;
                 let result = serde_json::from_str::<Request>(&line)
                     .ok()
-                    .and_then(|r| decide(r, &mut pending));
+                    .and_then(|r| decide(r, &mut pending, &mut profile));
                 if writeln!(pipe.get_mut(), "{}", serde_json::json!(result)).is_err() {
                     break;
                 }
@@ -244,10 +245,10 @@ fn corrected(
         }
         if matches!(op, "undo-prefix" | "undo-pair")
             && active == "RU"
-            && matches!(head, "и" | "в")
+            && matches!(head, "и" | "в" | "а")
             && !tail.contains(' ')
         {
-            let original = if head == "и" { "b" } else { "d" };
+            let original = actions::preview(cfg, head, "RU", true).0;
             if op == "undo-prefix" {
                 return Some((format!("{original} {tail}"), active.into()));
             }
@@ -278,7 +279,7 @@ fn corrected(
     }
     if auto
         && actions::wait_for_more(cfg, word, recent)
-        && ((active == "EN" && matches!(word, "b" | "d"))
+        && ((active == "EN" && matches!(word, "b" | "d" | "f"))
             || (active == "RU" && word.starts_with(['Э', 'Б'])))
     {
         return Some((String::new(), active.into()));
@@ -308,13 +309,27 @@ fn corrected(
     Some((replacement, next))
 }
 
+#[derive(Default)]
+struct InputProfile {
+    changes: crate::config::ProfileChanges,
+    cfg: Config,
+}
+
 fn decide(
     r: Request,
     pending: &mut Option<(String, &'static str, Instant)>,
+    profile: &mut InputProfile,
 ) -> Option<(String, String)> {
-    let mut cfg = Config::load().ok()?;
+    if let Some(mut updated) = profile.changes.poll().ok()? {
+        // The global input path never expands templates or changes case.
+        for key in ["expand", "caps-lock", "double-caps", "double-space"] {
+            updated.options.insert(key.into(), "false".into());
+        }
+        profile.cfg = updated;
+    }
+    let cfg = &profile.cfg;
     let auto = matches!(r.op.as_str(), "space" | "begin");
-    if !allowed(&cfg, &r.app, auto)
+    if !allowed(cfg, &r.app, auto)
         || !matches!(
             r.op.as_str(),
             "space" | "manual" | "undo" | "undo-prefix" | "undo-pair" | "begin"
@@ -334,14 +349,8 @@ fn decide(
     if r.op == "begin" {
         return Some((active.into(), session.into()));
     }
-    // Only the current bounded input (word, leading initial or quote). Never expand a
-    // template, paste anything or run a command in an arbitrary application.
-    for key in ["expand", "caps-lock", "double-caps", "double-space"] {
-        cfg.options.insert(key.into(), "false".into());
-    }
-    let (replacement, next) = corrected(&cfg, &r.word, active, &r.op, &r.recent)?;
-    if !allowed(&Config::load().ok()?, &r.app, auto) || ipc::send("system-state").ok()? != snapshot
-    {
+    let (replacement, next) = corrected(cfg, &r.word, active, &r.op, &r.recent)?;
+    if !profile.changes.unchanged().ok()? || ipc::send("system-state").ok()? != snapshot {
         return None;
     }
     if active == next {
@@ -371,13 +380,21 @@ mod tests {
     fn short_words_and_reversible_quotes() {
         let cfg = Config::default();
         let auto = |w: &str, l: &str, hint: &str| corrected(&cfg, w, l, "space", hint);
-        for (src, dst) in [("щзутсщву", "opencode"), ("вуузыуул", "deepseek")] {
+        for (src, dst) in [
+            ("щзутсщву", "opencode"),
+            ("вуузыуул", "deepseek"),
+            ("кгые", "rust"),
+        ] {
             assert_eq!(auto(src, "RU", ""), Some((dst.into(), "EN".into())));
             assert_eq!(auto(dst, "EN", ""), None);
             assert_eq!(auto(&format!("{src}x"), "RU", ""), None);
         }
         assert_eq!(auto("b", "EN", "rre"), Some(("и".into(), "RU".into())));
         assert_eq!(auto("jn", "EN", ""), Some(("от".into(), "RU".into())));
+        assert_eq!(
+            auto(",scnhsq", "EN", ""),
+            Some(("быстрый".into(), "RU".into()))
+        );
         for hint in ["e", "x", "ree", "r!r", "rrrr", "β"] {
             assert_eq!(auto("b", "EN", hint), None);
         }
@@ -395,7 +412,8 @@ mod tests {
     #[test]
     fn bounded_lookahead_and_undo() {
         let cfg = Config::default();
-        for (text, lang) in [("b", "EN"), ("d", "EN"), ("Эя напишу в", "RU")] {
+        for (text, lang) in [("b", "EN"), ("d", "EN"), ("f", "EN"), ("Эя напишу в", "RU")]
+        {
             assert_eq!(
                 corrected(&cfg, text, lang, "space", ""),
                 Some((String::new(), lang.into()))
@@ -417,6 +435,8 @@ mod tests {
                 "undo",
             ),
             ("b rfr", "EN", "и как", "undo-pair"),
+            ("f nen", "EN", "а тут", "undo-pair"),
+            ("f тут", "RU", "а тут", "undo-prefix"),
             ("b rfr,", "EN", "и как,", "undo-pair"),
             ("b [kt,", "EN", "и хлеб", "undo-pair"),
             ("d начале", "RU", "в начале", "undo-prefix"),

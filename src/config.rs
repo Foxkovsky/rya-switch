@@ -3,8 +3,11 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+mod lexicon;
 mod shortcuts;
 mod store;
+pub use lexicon::personal_word;
+pub(crate) use store::ProfileChanges;
 pub use store::storage_dir;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -15,6 +18,7 @@ pub struct Config {
 }
 
 pub const LISTS: &[(&str, &str)] = &[
+    ("words", "Мой словарь"),
     ("exceptions", "Исключения"),
     ("rules", "Правила"),
     ("expansions", "Автозамены"),
@@ -291,6 +295,12 @@ impl Config {
                     return Err("Нужны непустые ключ и значение без нулевых символов.".into());
                 }
                 match list.as_str() {
+                    "words" if lexicon::language(key) != Some(value.as_str()) => {
+                        return Err(
+                            "Для словаря укажите слово строчными буквами и его язык EN или RU."
+                                .into(),
+                        );
+                    }
                     "exceptions" | "search-exceptions"
                         if matches!(key.as_str(), "title:" | "id:" | "dir:")
                             || key
@@ -416,6 +426,13 @@ impl Config {
                         .or_insert_with(|| format!("<Control><Alt><Shift>{letter}"));
                 }
             }
+            ["learn", input] => {
+                let (word, language) = personal_word(input)?;
+                self.lists
+                    .entry("words".into())
+                    .or_default()
+                    .insert(word, language.into());
+            }
             ["put", list, key, value] => {
                 self.lists
                     .entry((*list).into())
@@ -424,11 +441,18 @@ impl Config {
             }
             ["remove", list, key] => {
                 check_list(list)?;
+                let normalized;
+                let key = if *list == "words" {
+                    normalized = personal_word(key)?.0;
+                    normalized.as_str()
+                } else {
+                    *key
+                };
                 let entries = self
                     .lists
                     .get_mut(*list)
                     .ok_or("В списке нет такой записи.")?;
-                entries.remove(*key).ok_or("В списке нет такой записи.")?;
+                entries.remove(key).ok_or("В списке нет такой записи.")?;
                 if entries.is_empty() {
                     self.lists.remove(*list);
                 }
@@ -527,6 +551,10 @@ pub fn command(args: &[String]) -> Result<String, String> {
             }
             let autostart = matches!(args, ["set", "autostart", _] | ["reset", "autostart"]);
             store::save(&dir, &config, autostart)?;
+            if let ["learn", input] = args {
+                let (word, lang) = personal_word(input)?;
+                return Ok(lexicon::feedback(&config, &word, lang));
+            }
             Ok(match added {
                 Some(n) => format!("Добавлено сочетаний — {n}."),
                 None => "Настройки сохранены.".into(),

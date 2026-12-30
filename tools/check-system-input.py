@@ -129,12 +129,15 @@ def check_prose(k, clear, check, *, undo=False):
     clear(0)
     k.type([33, 46, 38, 57, 65, 56, 65])
     check("Английский текст", "plan b ", "us")
-    for keys, name in [([32, 33, 26, 57, 54, 32, 40, 26], "opencode"),
+    for keys, name in [([27, 30, 39, 28], "rust"),
+                       ([32, 33, 26, 57, 54, 32, 40, 26], "opencode"),
                        ([40, 26, 26, 33, 39, 26, 26, 45], "deepseek")]:
         clear(1)
         k.type(keys + [65])
         check("Название " + name, name + " ", "us")
     for keys, typed, result in [
+            ([41, 65, 57, 26, 57, 65], "f nen ", "а тут "),
+            ([41, 65, 28, 26, 39, 28, 65], "f test ", "f test "),
             ([56, 65, 27, 41, 27, 65], "b rfr ", "и как "),
             ([56, 65, 44, 29, 44, 65], "b jyj ", "и оно "),
             ([40, 65, 27, 44, 46, 28, 27, 54, 28, 65], "d rjltrct ", "в кодексе "),

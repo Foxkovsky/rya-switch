@@ -110,12 +110,12 @@ fn plausible_short_russian(input: &str, length: usize) -> bool {
         && input.chars().any(|c| "аеёиоуыэюяАЕЁИОУЫЭЮЯ".contains(c))
 }
 
-fn eligible(input: &str, english: bool) -> bool {
+fn eligible(input: &str, english: bool, trusted_target: bool) -> bool {
     let length = input.chars().count();
     if !(3..=48).contains(&length)
         || input.starts_with(['"', '\'']) && input.ends_with(['"', '\''])
-        || english && plausible_short_english(input)
-        || !english && plausible_short_russian(input, length)
+        || !trusted_target && english && plausible_short_english(input)
+        || !trusted_target && !english && plausible_short_russian(input, length)
     {
         return false;
     }
@@ -132,9 +132,20 @@ fn eligible(input: &str, english: bool) -> bool {
 
 /// Prefer a valid original, including inflected forms and proper nouns. If one
 /// dictionary is missing we cannot establish that the source is unknown.
-pub(super) fn accepts(input: &str, mapped: &str, source: &str) -> bool {
+pub(super) fn accepts(cfg: &super::Config, input: &str, mapped: &str, source: &str) -> bool {
+    check(cfg, input, mapped, source, false)
+}
+
+pub(super) fn accepts_in_phrase(cfg: &super::Config, input: &str, mapped: &str) -> bool {
+    check(cfg, input, mapped, "EN", true)
+}
+
+fn check(cfg: &super::Config, input: &str, mapped: &str, source: &str, contextual: bool) -> bool {
     let english = source == "EN";
-    if !eligible(input, english) || !mapped.chars().all(|c| letter(c, !english)) {
+    let trusted = (!english && product_name(mapped)) || cfg.learned(mapped);
+    if !eligible(input, english, trusted || contextual)
+        || !mapped.chars().all(|c| letter(c, !english))
+    {
         return false;
     }
     DICTIONARIES.with_borrow_mut(|pair| {
@@ -148,16 +159,17 @@ pub(super) fn accepts(input: &str, mapped: &str, source: &str) -> bool {
         // original *without* its separator must still be protected. Hunspell's
         // uppercase lookup covers lower-case forms, names and abbreviations.
         let original = input.trim_end_matches(['.', ',', ':', ';']);
-        !from.accepts(original)
+        !cfg.learned(original)
+            && !from.accepts(original)
             && !from.accepts(&original.to_uppercase())
-            && (to.accepts(mapped) || (!english && product_name(mapped)))
+            && (trusted || to.accepts(mapped))
     })
 }
 
-// Product names missing from the installed en_US dictionary. Recognise
-// exact spellings only, retaining the user's case and the source-word veto.
+// Technical terms missing from en_US or blocked by the short-word filter.
+// Preserve casing and the source-word veto even for these exact targets.
 fn product_name(word: &str) -> bool {
-    ["opencode", "deepseek"]
+    ["opencode", "deepseek", "rust"]
         .iter()
         .any(|name| word.eq_ignore_ascii_case(name))
 }
@@ -168,10 +180,10 @@ mod tests {
     #[test]
     fn short_russian_word_shapes_do_not_need_a_dictionary_hit() {
         for word in ["сфе", "Чай", "Брют", "Ёжик", "фью"] {
-            assert!(!eligible(word, false));
+            assert!(!eligible(word, false, false));
         }
         for word in ["вщп", "руддщ"] {
-            assert!(eligible(word, false));
+            assert!(eligible(word, false, false));
         }
     }
 }
