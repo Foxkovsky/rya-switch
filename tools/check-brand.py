@@ -1,5 +1,6 @@
 """Verify the window identity on X11 and capture both Mint-Y themes on nested Cinnamon."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -74,9 +75,42 @@ def capture(folder, name):
         row = data[16 * 128:17 * 128]
         key = b"".join(row[i:i+3] for i in range(4, 124, 4))
         require(key in rgb.crop((0, 0, rgb.width, 72)).tobytes(), "В заголовке нет значка")
+        # Ignore the pointer, scroll bar, sidebar and transient status bar.
+        return rgb.crop((rgb.width // 3, 104, rgb.width // 2, rgb.height - 65)).tobytes()
 
 
-def exercise(binary, mode, theme, folder):
+def scroll_settings(shell, process):
+    # Run only in the nested shell created below. Confirm both the outer
+    # X11 window and the focused inner Wayland client before each scroll.
+    wid = sp.check_output(["xdotool", "getactivewindow"], text=True).strip()
+    props = sp.check_output(["xprop", "-id", wid, "_NET_WM_PID", "_NET_WM_NAME"], text=True)
+    require(shell.poll() is None and f"= {shell.pid}\n" in props and "cinnamon" in props.lower(),
+            "Нет фокуса вложенного Cinnamon")
+    # Only the synthetic window in the private Cinnamon session is eligible.
+    def focus():
+        query = ("(() => {const w=global.display.focus_window; if (!w) return []; "
+                 "const b=w.get_frame_rect(), [x,y]=global.get_pointer(); "
+                 "return [w.get_pid(), b.x,b.y,b.width,b.height,x,y];})()")
+        data = sp.check_output(["busctl", "--address=" + os.environ["DBUS_SESSION_BUS_ADDRESS"],
+                                "--json=short", "call", "org.Cinnamon", "/org/Cinnamon",
+                                "org.Cinnamon", "Eval", "s", query], text=True, timeout=3)
+        ok, raw = json.loads(data)["data"]
+        info = json.loads(raw) if ok else []
+        require(info and process.poll() is None and info[0] == process.pid, "Нет фокуса настроек")
+        return info[1:]
+
+    x, y, width, height, _, _ = focus()
+    sp.run(["xdotool", "key", "--repeat", "27", "--delay", "48", "Tab"], check=True, timeout=4)
+    for dx in (35, 0):
+        sp.run(["xdotool", "mousemove", "--window", wid, str(x + int(width * .36) + dx),
+                str(y + int(height * .53)), "sleep", ".3"], check=True, timeout=3)
+    *_, px, py = focus()
+    require(.31 < (px-x)/width < .43 and .22 < (py-y)/height < .8, "Указатель вне подписей")
+    sp.run(["xdotool", "click", "--repeat", "2", "--delay", "65", "5"], timeout=4, check=True)
+    time.sleep(.65)
+
+
+def exercise(binary, mode, theme, folder, shell=None):
     wayland = mode == "wayland"
     env = dict(os.environ, GDK_BACKEND=mode, XDG_SESSION_TYPE=mode, GTK_THEME=theme,
                NO_AT_BRIDGE="1", GIO_USE_VFS="local", GTK_IM_MODULE="simple")
@@ -105,7 +139,12 @@ def exercise(binary, mode, theme, folder):
                 capture(folder, "overview-" + suffix)
                 cli("settings")
                 time.sleep(.5)
-                capture(folder, "settings-" + suffix)
+                config = cli("config")
+                start = capture(folder, "settings-" + suffix)
+                scroll_settings(shell, process)
+                end = capture(folder, "keys-" + suffix)
+                require(config == cli("config"), "Прокрутка изменила настройки")
+                require(start != end, "Вкладка настроек не прокрутилась")
             else:
                 window_icon(process.pid)
         finally:
@@ -117,6 +156,8 @@ def exercise(binary, mode, theme, folder):
             if process.returncode:
                 print(output[-800:].decode(errors="replace"))
         require(process.returncode == 0, "Ошибка процесса")
+        require(not re.search(rb"Theme parsing error|Gtk-CRITICAL|GLib-GObject-(WARNING|CRITICAL)", output),
+                "Ошибка GTK или правил CSS")
         if wayland:
             require(re.search(rb'set_app_id\("layout-switcher"\)', output), "Неверный app_id")
             print("Cinnamon Wayland ·", theme, "· app_id layout-switcher")
@@ -134,9 +175,9 @@ def main():
         runtime = desk["ensure_desktop"](args.workspace)
         with desk["private_bus"](runtime, "session"), desk["private_bus"](runtime, "system"):
             exercise(binary, "x11", "Mint-Y", folder)
-        with desk["cinnamon_desktop"](runtime):
+        with desk["cinnamon_desktop"](runtime) as shell:
             for theme in ("Mint-Y", "Mint-Y-Dark"):
-                exercise(binary, "wayland", theme, folder)
+                exercise(binary, "wayland", theme, folder, shell)
     else:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="layout-brand-") as tmp:

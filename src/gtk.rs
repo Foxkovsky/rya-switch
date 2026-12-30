@@ -45,6 +45,10 @@ unsafe extern "C" {
     pub fn gtk_widget_set_tooltip_text(w: P, t: *const c_char);
     pub fn gtk_widget_set_sensitive(w: P, s: i32);
     pub fn gtk_widget_set_valign(w: P, a: i32);
+    pub fn gtk_widget_get_accessible(w: P) -> P;
+    pub fn gtk_box_reorder_child(b: P, child: P, position: i32);
+    pub fn gtk_size_group_new(mode: i32) -> P;
+    pub fn gtk_size_group_add_widget(group: P, w: P);
     pub fn gtk_container_add(parent: P, child: P);
     pub fn gtk_container_set_border_width(w: P, n: u32);
     pub fn gtk_box_new(orient: i32, gap: i32) -> P;
@@ -105,6 +109,7 @@ unsafe extern "C" {
     ) -> u64;
     pub fn g_type_check_instance_is_a(w: P, ty: usize) -> i32;
     pub fn g_object_unref(o: P);
+    fn g_object_set(o: P, first: *const c_char, ...);
 }
 #[link(name = "libglib-2.0.so.0", kind = "dylib", modifiers = "+verbatim")]
 unsafe extern "C" {
@@ -127,6 +132,17 @@ unsafe extern "C" {
     pub fn gdk_x11_display_get_xdisplay(d: P) -> P;
     pub fn gdk_keymap_get_for_display(d: P) -> P;
     pub fn gdk_keymap_get_entries_for_keyval(k: P, v: u32, out: *mut *mut i32, n: *mut i32) -> i32;
+}
+pub unsafe fn accessible_name(widget: P, name: &str) {
+    let object = gtk_widget_get_accessible(widget);
+    if !object.is_null() {
+        g_object_set(
+            object,
+            c"accessible-name".as_ptr(),
+            c(name).as_ptr(),
+            ptr::null::<c_char>(),
+        );
+    }
 }
 pub unsafe fn css(s: &str) {
     let provider = gtk_css_provider_new();

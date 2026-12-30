@@ -85,6 +85,20 @@ pub struct View {
     buttons: Vec<(&'static str, P)>,
     pub fields: Vec<(&'static str, &'static str, P)>,
 }
+unsafe fn settings_group(panel: P, title: &str) -> P {
+    let section = pack(panel, gtk_box_new(1, 6), false);
+    label(section, title, "group-title", false);
+    let group = pack(section, gtk_box_new(1, 0), false);
+    mark(group, "settings-group", true);
+    group
+}
+
+unsafe fn settings_row(group: P) -> P {
+    let line = row(group, 10);
+    mark(line, "setting-row", true);
+    line
+}
+
 impl View {
     pub unsafe fn new() -> Self {
         css(include_str!("style.css"));
@@ -142,9 +156,13 @@ impl View {
             }
         }
         let status = label(side, "", "hint", true);
+        mark(status, "side-status", true);
         gtk_widget_set_valign(status, 2);
-        let pause = button(side, "Приостановить", "toggle-pause");
-        button(side, "Выйти", "stop");
+        let side_actions = pack(side, gtk_box_new(1, 6), false);
+        mark(side_actions, "side-actions", true);
+        let pause = button(side_actions, "Приостановить", "toggle-pause");
+        button(side_actions, "Выйти", "stop");
+
         let home = pages["home"];
         label(home, "Раскладка клавиатуры", "title", false);
         let hero = pack(home, gtk_box_new(1, 10), false);
@@ -230,12 +248,58 @@ impl View {
         );
         mark(submit, "primary", true);
         button(quick, "Очистить", "clear");
+        let settings = pages["settings"];
+        let startup = settings_group(settings, "Системный ввод и запуск");
+        let correction = settings_group(settings, "Исправление текста");
+        let ignore = settings_group(settings, "Когда пропускать исправление");
+        let learning = settings_group(settings, "Правила и автозамены");
+        let languages = settings_group(settings, "Раскладки");
+        let taps = settings_group(settings, "Короткое нажатие клавиши");
+
+        // Share natural widths across the two modifier columns and the
+        // layout selectors, even with a larger font or a different theme.
+        let choices = gtk_size_group_new(1); // GTK_SIZE_GROUP_HORIZONTAL
+        let headers = settings_row(taps);
+        mark(headers, "column-headings", true);
+        label(headers, "Клавиша", "", true);
+        for title in ["Левая", "Правая"] {
+            let heading = label(headers, title, "", false);
+            gtk_size_group_add_widget(choices, heading);
+        }
+        let mut modifiers = std::collections::BTreeMap::new();
+        for (prefix, title) in [
+            ("tap-shift", "Shift"),
+            ("tap-ctrl", "Ctrl"),
+            ("tap-alt", "Alt"),
+        ] {
+            let r = settings_row(taps);
+            label(r, title, "", true);
+            modifiers.insert(prefix, r);
+        }
         for &(key, title, kind) in config::options() {
-            let dest = pages[page(key)];
-            let r = row(dest, 8);
-            let name = label(r, title, "", true);
-            gtk_label_set_line_wrap(name, 1);
-            gtk_label_set_max_width_chars(name, 28);
+            let tab = page(key);
+            let modifier = key
+                .rsplit_once('-')
+                .and_then(|(prefix, _)| modifiers.get(prefix));
+            let r = if let Some(&line) = modifier {
+                line
+            } else {
+                let r = if tab == "settings" {
+                    settings_row(match key {
+                        "system-input" | "autostart" => startup,
+                        k if k.starts_with("ignore-") => ignore,
+                        "language" | "layout-ru" | "layout-en" | "caps-action" => languages,
+                        "learning" | "learning-count" | "expand" | "expansion-hints" => learning,
+                        _ => correction,
+                    })
+                } else {
+                    row(pages[tab], 8)
+                };
+                let name = label(r, title, "", true);
+                gtk_label_set_line_wrap(name, 1);
+                gtk_label_set_max_width_chars(name, 28);
+                r
+            };
             let event = format!("set/{key}");
             let w = match kind {
                 "bool" => {
@@ -245,6 +309,11 @@ impl View {
                     w
                 }
                 "number" | "text" => {
+                    let r = if kind == "number" {
+                        pack(r, gtk_box_new(0, 6), false)
+                    } else {
+                        r
+                    };
                     let w = entry(
                         r,
                         if kind == "number" {
@@ -273,6 +342,17 @@ impl View {
                 }
                 _ => {
                     let w = pack(r, gtk_combo_box_text_new(), false);
+                    if tab == "settings" {
+                        mark(w, "setting-choice", true);
+                        gtk_widget_set_valign(w, 3);
+                        gtk_size_group_add_widget(choices, w);
+                        if modifier.is_some() {
+                            accessible_name(w, title);
+                            if key.ends_with("-left") {
+                                gtk_box_reorder_child(r, w, 1);
+                            }
+                        }
+                    }
                     for v in kind.split('|') {
                         let text = match (key, v) {
                             ("caps-action", "system") => "Как в системе",
@@ -289,6 +369,7 @@ impl View {
             gtk_widget_set_tooltip_text(w, c(title).as_ptr());
             fields.push((key, kind, w));
         }
+        g_object_unref(choices);
         let widget = |key: &str| {
             fields
                 .iter()
