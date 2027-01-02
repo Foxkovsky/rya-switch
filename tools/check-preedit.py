@@ -23,8 +23,13 @@ class Client:
     compose = engine.compose
     remember_context = engine.remember_context
     expire = engine.expire
+    expire_end = engine.expire_end
+    watch_end = engine.watch_end
+    replace = engine.replace
+    do_process_key_event = engine.do_process_key_event
     forget = engine.forget
     finish_word = engine.finish_word
+    finish_sentence = engine.finish_sentence
     request_context = engine.request_context
     caps = source["I"].Capabilite.SURROUNDING_TEXT
     path = "/test"
@@ -178,9 +183,90 @@ class Composition(unittest.TestCase):
     def test_begin_after_a_russian_question(self):
         c = self.client
         c.pending = "работает"
-        self.assertFalse(c.compose(ord("?"), source["I"].ModifierType.SHIFT_MASK))
-        self.assertFalse(c.compose(ord(" "), 0))
+        self.request.return_value = None
+        self.assertTrue(c.compose(ord("?"), source["I"].ModifierType.SHIFT_MASK))
+        self.assertTrue(c.compose(ord(" "), 0))
+        self.assertEqual(c.commit_text.call_args.args[0].get_text(), "работает? ")
         self.assertTrue(c.fresh and c.boundary)
+
+    def test_sentence_end_without_a_space(self):
+        c = self.client
+        for key in (None, source["I"].KEY_Return, source["I"].KEY_KP_Enter):
+            with self.subTest(key=key):
+                c.pending, c.session, c.boundary = "ghbdtn", "test", True
+                self.request.reset_mock()
+                c.commit_text.reset_mock()
+                c.applied.reset_mock()
+                self.request.return_value = ("привет?!", "test")
+                for mark in "?!":
+                    self.assertTrue(c.compose(ord(mark), source["I"].ModifierType.SHIFT_MASK))
+                c.commit_text.assert_not_called()
+                self.assertFalse(c.expire() if key is None else c.compose(key, 0))
+                self.request.assert_called_once_with(c.app, "space", "ghbdtn?!", "test", "")
+                c.commit_text.assert_called_once()
+                self.assertEqual(c.commit_text.call_args.args[0].get_text(), "привет?!")
+                c.applied.assert_called_once()
+                self.assertFalse(c.pending)
+
+    def test_abstain_when_a_period_is_inside_a_domain(self):
+        c = self.client
+        c.pending = "ghbdtn"
+        for key in ".com":
+            self.assertTrue(c.compose(ord(key), 0))
+        self.assertFalse(c.expire())
+        self.request.assert_not_called()
+        self.assertEqual(c.commit_text.call_args.args[0].get_text(), "ghbdtn.com")
+
+    def test_no_sentence_commit_when_focus_changes_during_lookup(self):
+        c = self.client
+        c.pending = "ghbdtn."
+        self.meta.side_effect = [(c.window, True), (("firefox", 11), True)]
+        self.request.return_value = ("привет.", "test")
+        c.expire()
+        self.assertFalse(c.pending)
+        c.commit_text.assert_not_called()
+        c.applied.assert_not_called()
+
+    def test_punctuated_initial_preserves_context(self):
+        c = self.client
+        c.pending = "b,"
+        c.hint = ("test", float("inf"), "rre")
+        self.request.return_value = ("и,", "test")
+        c.expire()
+        self.request.assert_called_once_with(c.app, "space", "b,", "test", "rre")
+        self.assertEqual(c.commit_text.call_args.args[0].get_text(), "и,")
+
+    def test_direct_end_requires_fresh_matching_surroundings(self):
+        c = self.client
+        c.proxy, c.pending, c.typed = False, "", 7
+        c.delete_surrounding_text = Mock()
+        text = source["I"].Text.new_from_string
+        before = (text("ghbdtn."), 7, 7)
+        self.request.return_value = ("привет.", "test")
+        for value, pos, anchor in [("ghbdtn", 6, 6), ("ghbdtn.com", 7, 7),
+                                   ("ghbdtn.", 7, 0), ("другое.", 7, 7)]:
+            with self.subTest(value=value, pos=pos, anchor=anchor):
+                after = (text(value), pos, anchor)
+                for sequence in ([after], [before, after]):
+                    c.get_surrounding_text.side_effect = sequence
+                    self.assertFalse(c.expire_end(7, hash("ghbdtn."), "test"))
+                    c.delete_surrounding_text.assert_not_called()
+                    c.commit_text.assert_not_called()
+
+    def test_direct_timer_cancelled_on_typing_or_focus_loss(self):
+        c = self.client
+        c.proxy, c.pending, c.typed = False, "", 6
+        c.get_surrounding_text.return_value = (source["I"].Text.new_from_string("ghbdtn"), 6, 6)
+        self.request.return_value = ("EN", "test")
+        self.assertFalse(c.do_process_key_event(ord("."), 0, 0))
+        self.clock.timeout_add.assert_called_once_with(900, c.expire_end, 7, hash("ghbdtn."), "test")
+        self.assertFalse(c.do_process_key_event(ord("c"), 0, 0))
+        self.clock.source_remove.assert_called_once_with(12)
+        self.assertEqual((c.timer, c.typed), (0, 8))
+        c.do_focus_out_id(c.path)
+        self.assertFalse(c.expire_end(7, hash("ghbdtn."), "test"))
+        self.request.assert_called_once_with("firefox", "begin", "", "")
+        c.commit_text.assert_not_called()
 
     def test_letter_keys_in_surrounding_text(self):
         for word in ("hf,jnftn", "lj;lm", "[kt,", "'nj", "vj;yj", "привет", "hello"):

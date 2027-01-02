@@ -17,9 +17,11 @@ PRIVATE = I.InputHints.PRIVATE | I.InputHints.HIDDEN_TEXT | I.InputHints.NO_SPEL
 # QWERTY punctuation can spell Russian letters, e.g. [kt, = хлеб.
 # Keep both IBus paths in sync. Rust checks the actual layout and word.
 LETTER_KEYS = "`~[]{};:'\",.<>"
-KEY_CLASS = "[A-Za-zА-Яа-яЁё" + re.escape(LETTER_KEYS) + "]"
-WORD_KEY = re.compile(KEY_CLASS)
-WORD = re.compile(r"(?:^|\s)(" + KEY_CLASS + r"{1,64}[!?]*)\Z")
+MARKS = "!?,.:;…"
+WORD_TIMEOUT = 900
+KEY_CHARS = "A-Za-zА-Яа-яЁё" + re.escape(LETTER_KEYS)
+WORD_KEY = re.compile("[" + KEY_CHARS + "]")
+WORD = re.compile(r"(?:^|\s)([" + KEY_CHARS + r"!?…]{1,64})\Z")
 CTRL_ALT = I.ModifierType.CONTROL_MASK | I.ModifierType.MOD1_MASK
 INITIALS = ("b", "d", "f")
 CONTEXT_WORDS = (*INITIALS, "jn")
@@ -73,7 +75,7 @@ def current():
 
 
 def script(word):
-    word = word.rstrip("!?,.:;")
+    word = word.rstrip(MARKS)
     if word.lower() in {"class", "function", "функция", "кнопка", "const", "return", "print", "план", "диск", "вариант",
                         "буква", "клавиша", "переменная", "витамин"}:
         return "x"
@@ -86,6 +88,10 @@ def recent_scripts(prefix):
     # Never pass surrounding text to the worker. Only classify the last
     # three tokens locally, with the same markers as actions::recent_scripts.
     return "".join(script(w) for w in prefix.split()[-3:])
+
+
+def wants_context(word):
+    return word.partition(" ")[0].rstrip(MARKS) in CONTEXT_WORDS
 
 
 def request(app, op, word, session, recent=""):
@@ -174,6 +180,21 @@ class Engine(I.Engine):
 
         GLib.idle_add(notify, priority=GLib.PRIORITY_HIGH)
 
+    def finish_sentence(self):
+        # Give the recognizer the complete token. In particular a comma
+        # may be the last letter of [kt, (хлеб) or an actual separator.
+        word = self.pending
+        recent = self.hint[2] if self.hint else ("" if self.fresh else "x")
+        result = request(self.app, "space", word, self.session, recent if wants_context(word) else "")
+        if not self.focused():
+            self.forget()
+            return
+        output = result[0] if result and result[0] else word
+        self.finish_word(output)
+        self.fresh = output.endswith(("!", "?", "…")) and script(output) == "r"
+        if output != word:
+            self.applied()
+
     def expire(self, retry=True):
         self.timer = 0
         if not self.pending:
@@ -184,18 +205,12 @@ class Engine(I.Engine):
             # One bounded retry. Reset/FocusOut cancels this callback.
             self.timer = GLib.timeout_add(80, self.expire, False)
         elif active:
-            # A closed quote at the end of a draft needs no extra space.
-            # Never complete an unfinished phrase just because typing stopped.
             word = self.pending
-            if (word.startswith(("Э", "ББ")) and
-                    word.rstrip("!?,.:;").endswith(("Э", "ЮЮ"))):
-                result = request(self.app, "space", word, self.session)
-                if not self.focused():
-                    self.forget()
-                    return False
-                if result and result[0] and result[0].startswith(('"', '«')):
-                    word = result[0]
-            self.finish_word(word)
+            if word[-1] in MARKS or (word.startswith(("Э", "ББ")) and word.endswith(("Э", "ЮЮ"))):
+                self.finish_sentence()
+            else:
+                # A pause alone does not complete an unfinished word.
+                self.finish_word(word)
         else:
             self.forget()
         return False
@@ -205,7 +220,7 @@ class Engine(I.Engine):
         # The client sees the pending word, and owns selection replacement.
         char = I.keyval_to_unicode(key)
         letter = not mods & ~I.ModifierType.SHIFT_MASK and WORD_KEY.fullmatch(char)
-        if not mods & ~I.ModifierType.SHIFT_MASK and char in ("!", "?") and self.pending.startswith(("Э", "ББ")):
+        if self.pending and not mods & ~I.ModifierType.SHIFT_MASK and char in ("!", "?", "…"):
             letter = True
         delimiter = not mods and key in (I.KEY_space, I.KEY_Tab, I.KEY_Return, I.KEY_KP_Enter)
         prior_selection = self.selected_all
@@ -265,13 +280,18 @@ class Engine(I.Engine):
             if not self.pending:
                 self.finish_word("")
                 return True
+        elif not mods and key in (I.KEY_Return, I.KEY_KP_Enter) and self.pending[-1] in MARKS:
+            # Commit only our preedit. The application owns the real Return.
+            self.finish_sentence()
+            self.boundary = True
+            return False
         elif (key == I.KEY_space and not mods) or (
                 mods == CTRL_ALT and key in (I.KEY_j, I.KEY_Cyrillic_o)):
             word = self.pending
             manual = mods == CTRL_ALT
             recent = self.hint[2] if self.hint else ("" if self.fresh else "x")
             result = request(self.app, "manual" if manual else "space", word, self.session,
-                             recent if not manual and word.partition(" ")[0] in CONTEXT_WORDS else "")
+                             recent if not manual and wants_context(word) else "")
             if not self.focused():
                 self.boundary = False
                 self.forget()
@@ -285,7 +305,9 @@ class Engine(I.Engine):
                 output = result[0] if result and result[0] else word
                 session = self.session
                 self.finish_word(output + ("" if manual else " "))
-                if not manual:
+                if not manual and output.endswith(("!", "?", "…")) and script(output) == "r":
+                    self.fresh = True
+                elif not manual:
                     markers = recent + recent_scripts(output)
                     self.hint = (session, time.monotonic() + 15, markers[-3:])
                     if self.proxy:
@@ -295,14 +317,11 @@ class Engine(I.Engine):
                 return not manual or result is not None
         else:
             self.boundary = delimiter
-            sentence = (char in ("!", "?") and not mods & ~I.ModifierType.SHIFT_MASK
-                        and script(self.pending) == "r")
             self.finish_word(self.pending)
-            self.fresh = sentence
             return False
         if self.timer:
             GLib.source_remove(self.timer)
-        delay = 2000 if " " in self.pending else 900
+        delay = 2000 if " " in self.pending and self.pending[-1] not in MARKS else WORD_TIMEOUT
         self.timer = GLib.timeout_add(delay, self.expire)
         self.update_preedit_text_with_mode(I.Text.new_from_string(self.pending), len(self.pending),
                                            True, I.PreeditFocusMode.COMMIT)
@@ -396,6 +415,9 @@ class Engine(I.Engine):
         if not (self.path and self.app and self.safe):
             self.clear()
             return False
+        if self.timer and not self.composing():
+            GLib.source_remove(self.timer)
+            self.timer = 0
         mods = state & MODIFIERS
         if key in (I.KEY_Control_L, I.KEY_Control_R, I.KEY_Alt_L, I.KEY_Alt_R,
                    I.KEY_Shift_L, I.KEY_Shift_R):
@@ -424,7 +446,8 @@ class Engine(I.Engine):
                         self.finish_word(self.pending)
                     LOOP.quit()
             return False
-        if key == I.KEY_space and not mods and self.typed:
+        enter = key in (I.KEY_Return, I.KEY_KP_Enter)
+        if (key == I.KEY_space or enter) and not mods and self.typed:
             op = "space"
         elif mods == CTRL_ALT and key in (I.KEY_j, I.KEY_Cyrillic_o):
             op = "manual"
@@ -437,22 +460,52 @@ class Engine(I.Engine):
             char = I.keyval_to_unicode(key)
             self.typed = min(65, self.typed + 1) if (
                 not mods & ~I.ModifierType.SHIFT_MASK and
-                (WORD_KEY.fullmatch(char) or (self.typed and char in ("!", "?")))) else 0
+                (WORD_KEY.fullmatch(char) or (self.typed and char in ("!", "?", "…")))) else 0
             if not self.typed:
                 self.span = None
+            elif 2 <= self.typed <= 64 and char in MARKS:
+                self.watch_end(char)
             return False
         typed, previous, span = self.typed, self.undo, self.span
         if op == "undo" and not previous and saved and saved[:2] == (self.path, self.app):
             previous = saved[2]
         self.clear()
         try:
-            return self.replace(op, typed, previous, span)
+            return self.replace(op, typed, previous, span, final=enter) and not enter
         except Exception:
             # Don't write exception details containing client data to stderr.
             self.clear()
             return False
 
-    def replace(self, op, typed, previous, span=None):
+    def watch_end(self, mark):
+        # The client still owns the keystroke. Arm a single check at the
+        # end of its document, keeping no copy of the user's text. Clients
+        # with stale surrounding text must wait for an explicit delimiter.
+        text, pos, anchor = self.get_surrounding_text()
+        if not text or pos != anchor or pos < self.typed - 1:
+            return
+        value = text.get_text()
+        if pos != len(value) or not self.focused():
+            return
+        prefix = value[-65:] + mark
+        match = WORD.search(prefix)
+        if not match or len(match[1]) != self.typed:
+            return
+        start = request(self.app, "begin", "", "")
+        if start and self.focused():
+            self.timer = GLib.timeout_add(WORD_TIMEOUT, self.expire_end, pos + 1, hash(prefix), start[1])
+
+    def expire_end(self, pos, fingerprint, session):
+        self.timer = 0
+        if not (self.typed and self.safe and self.app and not self.composing() and self.focused()):
+            return False
+        if self.replace("space", self.typed, None, self.span, final=True,
+                        expected=(pos, fingerprint), session=session):
+            self.typed = 0
+            self.span = None
+        return False
+
+    def replace(self, op, typed, previous, span=None, *, final=False, expected=None, session=""):
         text, pos, anchor = self.get_surrounding_text()
         if pos != anchor or pos <= 0 or not text:
             return False
@@ -460,10 +513,11 @@ class Engine(I.Engine):
         if pos > len(value) or (pos < len(value) and not value[pos].isspace()):
             return False
         prefix = value[max(0, pos - 66):pos]
+        if expected and (pos != len(value) or expected != (pos, hash(prefix))):
+            return False
         tail = " " if op == "undo" and prefix.endswith(" ") else ""
         body = prefix.removesuffix(tail)
         undo = op == "undo"
-        session = ""
         if undo:
             if not previous or previous[:2] != (pos, hash(prefix)) or time.monotonic() > previous[2]:
                 return False
@@ -474,7 +528,9 @@ class Engine(I.Engine):
             if not match or (op == "space" and typed != len(match[1])):
                 return False
             word = match[1]
-            if op == "space" and span:
+            if final and word[-1] not in MARKS:
+                return False
+            if op == "space" and span and (not session or session == span[4]):
                 # Only extend text typed in this context, never a pre-existing
                 # phrase next to the cursor. No prior text is kept by GTK.
                 start = pos - typed
@@ -485,7 +541,7 @@ class Engine(I.Engine):
                     session = span[4]
         if BUS.current_input_context() != self.path:
             return False
-        recent = recent_scripts(body[:-len(word)]) if op == "space" and word.partition(" ")[0] in CONTEXT_WORDS else ""
+        recent = recent_scripts(body[:-len(word)]) if op == "space" and wants_context(word) else ""
         result = request(self.app, op, word, session, recent)
         if not result:
             return False
@@ -495,13 +551,23 @@ class Engine(I.Engine):
         if BUS.current_input_context() != self.path:
             return False
         if not replacement:
-            if op == "space":
+            if op == "space" and not final:
                 self.span = (pos + 1, hash((prefix + " ")[-66:]), time.monotonic() + 8,
                              len(word) + 1, epoch)
                 if word in INITIALS:
                     self.remember_context()
             return False
-        new = replacement + (" " if op == "space" else tail)
+        if expected:
+            # A delayed edit has no key event holding the caret in place.
+            # Recheck after the worker round trip, even in the same client.
+            latest, caret, anchor = self.get_surrounding_text()
+            if not latest or caret != anchor or caret != pos:
+                return False
+            now = latest.get_text()
+            if (caret != len(now) or now[-66:] != prefix or not self.safe
+                    or not self.app or self.composing() or not self.focused()):
+                return False
+        new = replacement + (" " if op == "space" and not final else tail)
         count = len(word) + len(tail)
         self.delete_surrounding_text(-count, count)
         self.commit_text(I.Text.new_from_string(new))
@@ -509,7 +575,7 @@ class Engine(I.Engine):
         if not undo:
             end = pos - count + len(new)
             sent = (value[max(0, end - 66):pos-count] + new)[-66:]
-            reverse = "undo"
+            reverse = "undo-manual" if op == "manual" else "undo"
             if word[:1] in INITIALS and word[1:2] == " ":
                 reverse = "undo-prefix" if word[2:] == replacement[2:] else "undo-pair"
             self.undo = (end, hash(sent), time.monotonic() + 8, epoch, len(replacement), reverse)

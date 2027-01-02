@@ -173,6 +173,65 @@ def check_prose(k, clear, check, *, undo=False):
         check("Закрытая цитата без пробела", '"я напишу в кавычках"', "ru")
 
 
+def check_punctuation(k, clear, verify, app):
+    # Key positions on the physical US board. Shift applies only to the
+    # second list. The period is on the slash key in the Russian layout.
+    word = apps["GHBDTN"]
+    for group, keys, shifted, typed, expected in [
+            (0, word + [59], [], "ghbdtn,", "привет,"),
+            (0, word + [60], [], "ghbdtn.", "привет."),
+            (0, word, [61, 10], "ghbdtn?!", "привет?!"),
+            (0, word + [60] * 3, [], "ghbdtn...", "привет..."),
+            (0, word, [47], "ghbdtn:", "привет:"),
+            (0, word + [47], [], "ghbdtn;", "привет;"),
+            (1, apps["HELLO"] + [61], [], "руддщ.", "hello."),
+            (1, apps["HELLO"], [10], "руддщ!", "hello!"),
+            (0, [34, 45, 28, 59, 59], [], "[kt,,", "хлеб,"),
+            (0, [43, 41, 59, 44, 57, 41, 28, 57], [10], "hf,jnftn!", "работает!"),
+            (0, word + [60, 54, 32, 58], [], "ghbdtn.com", "ghbdtn.com"),
+            (0, apps["HELLO"] + [59], [], "hello,", "hello,")]:
+        clear(group)
+        k.type(keys)
+        if shifted:
+            k.type(shifted, [50])
+        k.type([65])
+        before, after = ("us", "ru") if group == 0 else ("ru", "us")
+        verify(expected + " ", after if typed != expected else before)
+        if app == "entry" and typed != expected:
+            k.type([30], [37, 64])  # Ctrl+Alt+U
+            verify(typed + " ", before)
+    if app == "entry" or k.compositor:
+        # A punctuated draft can end without a space. The timeout must
+        # still leave an unfinished plain word alone.
+        for keys, expected, lang in [(word + [60], "привет.", "ru"),
+                                     (word, "ghbdtn", "us")]:
+            clear()
+            k.type(keys)
+            time.sleep(1.2)
+            verify(expected, lang)
+            if app == "entry" and lang == "ru":
+                k.type([30], [37, 64])
+                verify("ghbdtn.", "us")
+    if app == "entry":
+        clear()
+        k.type(word + [60, 36])
+        verify("привет.", "ru")
+        # A move to the next (password) field cancels a delayed correction.
+        clear()
+        k.type(word + [60, 23])
+        time.sleep(1.2)
+        verify("ghbdtn.", "us")
+        need(not Path("value1").exists(), "запись в соседнее поле пароля")
+    elif k.compositor:
+        # The local page has no form, network or submit handler. Require
+        # explicit focus on its textarea before exercising Return.
+        clear()
+        k.type([23])
+        wait(lambda: k.focused() and "layout-test:textarea" in k.title, "тестовая textarea")
+        k.type(word + [60, 36])
+        verify("привет.\n", "ru")
+
+
 def check(args):
     runtime = desk["ensure_desktop"](args.workspace)
     mode = "wayland" if args.cinnamon else "x11"
@@ -208,7 +267,12 @@ def check(args):
                 dir="/tmp/opencode", prefix="layout-ibus-"))
         cmd, target = client(args.app, mode)
         browser = args.app in ("firefox", "chromium", "composer")
-        if browser:
+        if browser and args.punctuation:
+            page = Path("local.html")
+            page.write_text(page.read_text() + """
+<textarea onfocus="document.title='layout-test:textarea'"
+          oninput="document.title='layout-test:'+encodeURIComponent(this.value)"></textarea>""")
+        elif browser:
             page = Path("local.html")
             page.write_text(page.read_text() + """
 <input type="password" autocomplete="off" oninput="document.title='layout-test:'+(this.value==='ghbdtn '?'untouched':'other')">
@@ -241,7 +305,8 @@ def check(args):
             else:
                 until = time.monotonic() + 2
                 while True:
-                    marker = re.search(r"layout-test:([a-zA-Z0-9%]*)", k.title)
+                    # encodeURIComponent leaves e.g. '.' and '!' unescaped.
+                    marker = re.search(r"layout-test:([a-zA-Z0-9%_.!~*'()-]*)", k.title)
                     need(marker, "неизвестное поле")
                     actual = unquote(marker[1])
                     if (actual, layout) == (text, lang) or time.monotonic() >= until:
@@ -262,7 +327,9 @@ def check(args):
             time.sleep(.3)
             need(engine() == DEFAULT, "метод изменился при отключении фабрики")
 
-        if args.app == "entry":
+        if args.punctuation:
+            check_punctuation(k, clean, verify, args.app)
+        elif args.app == "entry":
             k.type([23])
             k.type(SAMPLE)
             verify("ghbdtn ", "us", 1)
@@ -293,7 +360,7 @@ def check(args):
         else:
             k.type(SAMPLE)
             verify("привет ", "ru")
-        if browser:
+        if browser and not args.punctuation:
             k.prepare(1)
             k.type(apps["HELLO"] + [65])
             verify("привет hello ", "us")
@@ -350,15 +417,19 @@ def main():
     parser.add_argument("binary", type=Path)
     parser.add_argument("--workspace", help=argparse.SUPPRESS)
     parser.add_argument("--app", choices=["xed", "entry", "firefox", "chromium", "composer"], default="xed")
+    parser.add_argument("--punctuation", action="store_true",
+                        help="Проверить окончание слова со знаками препинания в entry или composer")
     for option in ("cinnamon", "default-im", "headless", "crash", "other"):
         parser.add_argument("--" + option, action="store_true")
     args = parser.parse_args()
+    if args.punctuation and args.app not in ("entry", "composer"):
+        parser.error("--punctuation требует --app entry или --app composer")
     args.binary = args.binary.resolve(strict=True)
     if args.workspace:
         check(args)
         return
     extra = ["--app", args.app]
-    for option in ("default_im", "headless", "crash", "other"):
+    for option in ("default_im", "headless", "crash", "other", "punctuation"):
         if getattr(args, option):
             extra.append("--" + option.replace("_", "-"))
     with tempfile.TemporaryDirectory(prefix="layout-ibus-") as root:

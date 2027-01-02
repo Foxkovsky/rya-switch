@@ -252,7 +252,7 @@ fn corrected(
             if op == "undo-prefix" {
                 return Some((format!("{original} {tail}"), active.into()));
             }
-            let core = tail.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+            let core = tail.trim_end_matches(actions::MARKS);
             let (rest, layout) = actions::preview(cfg, core, "RU", true);
             return Some((format!("{original} {rest}{}", &tail[core.len()..]), layout));
         }
@@ -269,9 +269,7 @@ fn corrected(
         && active == "RU"
         && cfg.enabled("auto")
         && cfg.get("layout-en") == "us"
-        && cfg
-            .rule(word.trim_end_matches(['!', '?', '.', ',', ':', ';']))
-            .is_none()
+        && cfg.rule(word.trim_end_matches(actions::MARKS)).is_none()
         && !word.split(' ').any(|w| cfg.rule(w).is_some())
         && let Some(quoted) = actions::paired_quotes(word, false)
     {
@@ -284,28 +282,43 @@ fn corrected(
     {
         return Some((String::new(), active.into()));
     }
-    if !word_keys(word) {
+    // On automatic undo all marks following the corrected letters are
+    // literal. For a manual conversion a final key can itself encode a
+    // letter (Воронеж -> Djhjyt;), so preserve the full physical mapping.
+    let input = if op == "undo" {
+        word.trim_end_matches(actions::MARKS)
+    } else {
+        word
+    };
+    let keys = if auto {
+        input.trim_end_matches(actions::MARKS)
+    } else {
+        input
+    };
+    if !word_keys(keys) {
         return None;
     }
-    // A command next to punctuation must not turn a filename or a literal
-    // comma into an arbitrary sequence of letters. Require a word or rule.
-    let has_symbols = !word.chars().all(char::is_alphabetic);
-    let (replacement, next) =
-        actions::preview_with_context(cfg, word, active, !auto && !has_symbols, recent);
-    // Punctuation must actually map to letters. A filename, trailing
-    // separator or a partial match is not a request to edit the document.
-    // Undo of an exact previous replacement can restore punctuation keys.
-    if replacement == word
+    // Preview the full token before deciding which marks to keep. In
+    // "[kt,," the first comma is Б and only the second is punctuation.
+    let has_symbols = !keys.chars().all(char::is_alphabetic);
+    // The frontend has already matched the exact manual edit. Its inverse
+    // must not depend on the dictionary or the automatic mode setting.
+    let force = op == "undo-manual" || (!auto && !has_symbols);
+    let (mut replacement, next) = actions::preview_with_context(cfg, input, active, force, recent);
+    let core = if auto {
+        replacement.trim_end_matches(actions::MARKS)
+    } else {
+        &replacement
+    };
+    if replacement == input
         || next == active
         || !matches!(next.as_str(), "RU" | "EN")
-        || (has_symbols
-            && !replacement
-                .chars()
-                .all(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё')))
-        || actions::preview(cfg, &replacement, &next, true).0 != word
+        || (has_symbols && !core.chars().all(|c| matches!(c, 'А'..='я' | 'ё' | 'Ё')))
+        || actions::preview(cfg, core, &next, true).0 + &replacement[core.len()..] != input
     {
         return None;
     }
+    replacement.push_str(&word[input.len()..]);
     Some((replacement, next))
 }
 
@@ -332,7 +345,7 @@ fn decide(
     if !allowed(cfg, &r.app, auto)
         || !matches!(
             r.op.as_str(),
-            "space" | "manual" | "undo" | "undo-prefix" | "undo-pair" | "begin"
+            "space" | "manual" | "undo" | "undo-manual" | "undo-prefix" | "undo-pair" | "begin"
         )
         || (r.op == "begin" && !r.word.is_empty())
     {
@@ -438,7 +451,9 @@ mod tests {
             ("f nen", "EN", "а тут", "undo-pair"),
             ("f тут", "RU", "а тут", "undo-prefix"),
             ("b rfr,", "EN", "и как,", "undo-pair"),
+            ("b rfr?!", "EN", "и как?!", "undo-pair"),
             ("b [kt,", "EN", "и хлеб", "undo-pair"),
+            ("b [kt,,…", "EN", "и хлеб,…", "undo-pair"),
             ("d начале", "RU", "в начале", "undo-prefix"),
         ] {
             assert_eq!(
@@ -451,6 +466,69 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn ibus_keeps_trailing_marks_in_both_directions_and_on_undo() {
+        let cfg = Config::default();
+        for (src, from, dst, to) in [
+            ("ghbdtn", "EN", "привет", "RU"),
+            ("руддщ", "RU", "hello", "EN"),
+            ("[kt,", "EN", "хлеб", "RU"),
+            ("Djhjyt;", "EN", "Воронеж", "RU"),
+            ("lj;lm", "EN", "дождь", "RU"),
+        ] {
+            for marks in ["!", "?", ",", ".", ":", ";", "...", "…", "?!", "!..", "…?!"] {
+                let before = format!("{src}{marks}");
+                let after = format!("{dst}{marks}");
+                assert_eq!(
+                    corrected(&cfg, &before, from, "space", ""),
+                    Some((after.clone(), to.into())),
+                    "{before}"
+                );
+                assert_eq!(
+                    corrected(&cfg, &after, to, "undo", ""),
+                    Some((before, from.into())),
+                    "{after}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ibus_marks_preserve_context_rules_and_token_boundaries() {
+        let mut cfg = Config::default();
+        assert_eq!(
+            corrected(&cfg, "b,", "EN", "space", "rre"),
+            Some(("и,".into(), "RU".into()))
+        );
+        assert_eq!(corrected(&cfg, "b,", "EN", "space", "e"), None);
+        for token in [
+            "ghbdtn.com!",
+            "file.ghbdtn,",
+            "ghbdtn?arg",
+            "ghbdtn…com",
+            "ghб!",
+            "hello?!",
+        ] {
+            assert_eq!(corrected(&cfg, token, "EN", "space", ""), None, "{token}");
+        }
+        let marks = "!".repeat(58);
+        assert_eq!(
+            corrected(&cfg, &format!("ghbdtn{marks}"), "EN", "space", ""),
+            Some((format!("привет{marks}"), "RU".into()))
+        );
+        assert_eq!(
+            corrected(&cfg, &format!("ghbdtn{marks}!"), "EN", "space", ""),
+            None
+        );
+        let rules = cfg.lists.entry("rules".into()).or_default();
+        rules.insert("ghbdtn".into(), "keep".into());
+        rules.insert("[kt,".into(), "keep".into());
+        for token in ["ghbdtn?!", "[kt,!"] {
+            assert_eq!(corrected(&cfg, token, "EN", "space", ""), None, "{token}");
+        }
+    }
+
     #[test]
     fn ibus_accepts_russian_letter_keys_and_undo_but_preserves_structured_input() {
         let cfg = Config::default();
@@ -477,7 +555,6 @@ mod tests {
             "file.ghbdtn",
             "git",
             "her",
-            "ghbdtn,",
             "ghbdtn.com",
             "x/y",
             "ghbdtn@site",
@@ -496,13 +573,32 @@ mod tests {
     #[test]
     fn manual_command_does_not_convert_file_names_or_trailing_separators() {
         let cfg = Config::default();
-        for input in ["file.ghbdtn", "ghbdtn,", "ghbdtn.com", "hello,"] {
+        for input in [
+            "file.ghbdtn",
+            "ghbdtn,",
+            "ghbdtn.com",
+            "hello,",
+            "ghbdtn?!",
+            "руддщ.",
+        ] {
             assert!(corrected(&cfg, input, "EN", "manual", "").is_none());
         }
         assert_eq!(
             corrected(&cfg, "hf,jnftn", "EN", "manual", "").unwrap().0,
             "работает"
         );
+        let mut cfg = cfg;
+        cfg.options.insert("auto".into(), "false".into());
+        for (before, after) in [("хлеб", "[kt,"), ("Воронеж", "Djhjyt;")] {
+            assert_eq!(
+                corrected(&cfg, before, "RU", "manual", ""),
+                Some((after.into(), "EN".into()))
+            );
+            assert_eq!(
+                corrected(&cfg, after, "EN", "undo-manual", ""),
+                Some((before.into(), "RU".into()))
+            );
+        }
     }
 
     #[test]

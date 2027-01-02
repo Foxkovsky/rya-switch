@@ -1,7 +1,5 @@
 //! Bounded lookahead for a single ambiguous initial or an explicitly marked quote.
-use super::{Config, convert, paired_quotes, recognition, russian, short_russian, token};
-
-const MARKS: [char; 6] = ['!', '?', '.', ',', ':', ';'];
+use super::{Config, MARKS, convert, paired_quotes, recognition, russian, short_russian, token};
 
 pub(super) fn valid_body(inner: &str) -> bool {
     inner.chars().count() <= 62

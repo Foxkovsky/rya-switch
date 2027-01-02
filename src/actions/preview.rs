@@ -75,6 +75,7 @@ pub fn warm_up() {
 }
 
 pub const CURSOR: &str = "{cursor}";
+pub(crate) const MARKS: [char; 7] = ['!', '?', '.', ',', ':', ';', '…'];
 
 /// Offsets in GtkTextBuffer are Unicode scalar positions, not UTF-8 bytes.
 pub fn template(value: &str) -> (String, Option<i32>) {
@@ -88,7 +89,7 @@ pub fn template(value: &str) -> (String, Option<i32>) {
 }
 
 pub fn expansion_cursor(cfg: &Config, part: &str, layout: &str) -> Option<i32> {
-    let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+    let word = part.trim_end_matches(MARKS);
     let value = entry(cfg, "expansions", word).or_else(|| {
         entry(
             cfg,
@@ -103,7 +104,7 @@ pub fn expansion(cfg: &Config, part: &str, layout: &str) -> bool {
     if !cfg.enabled("expand") || !cfg.lists.contains_key("expansions") {
         return false;
     }
-    let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+    let word = part.trim_end_matches(MARKS);
     cfg.rule(word) != Some("keep")
         && (entry(cfg, "expansions", word).is_some()
             || entry(
@@ -119,7 +120,7 @@ pub fn expansion(cfg: &Config, part: &str, layout: &str) -> bool {
 pub(crate) fn recent_scripts(prefix: &str) -> String {
     let mut recent = String::new();
     for token in prefix.split_whitespace().rev().take(3) {
-        let word = token.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+        let word = token.trim_end_matches(MARKS);
         recent.insert(
             0,
             if matches!(
@@ -169,7 +170,7 @@ fn short_russian(word: &str, recent: &str) -> bool {
 /// Reversible delimiters around a short Russian phrase. Keep the inner text
 /// and any sentence punctuation verbatim, without a keyboard layout change.
 pub(crate) fn paired_quotes(part: &str, undo: bool) -> Option<String> {
-    let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+    let word = part.trim_end_matches(MARKS);
     for (a, b, c, d) in [("Э", "Э", "\"", "\""), ("ББ", "ЮЮ", "«", "»")] {
         let (open, close, left, right) = if undo { (c, d, a, b) } else { (a, b, c, d) };
         if let Some(inner) = word.strip_prefix(open).and_then(|s| s.strip_suffix(close))
@@ -183,7 +184,7 @@ pub(crate) fn paired_quotes(part: &str, undo: bool) -> Option<String> {
 }
 
 fn token(cfg: &Config, part: &str, layout: &mut &'static str, recent: &str) -> String {
-    let word = part.trim_end_matches(['!', '?', '.', ',', ':', ';']);
+    let word = part.trim_end_matches(MARKS);
     let suffix = &part[word.len()..];
     let source = direction(word, layout);
     // A final QWERTY key can be part of the word: Djhjyt; is Воронеж,
@@ -283,10 +284,8 @@ pub(crate) fn preview_with_context(
         if !part.is_empty() {
             let context;
             let hint = if !result.is_empty()
-                && matches!(
-                    part.trim_end_matches(['!', '?', '.', ',', ':', ';']),
-                    "b" | "d" | "f" | "jn"
-                ) {
+                && matches!(part.trim_end_matches(MARKS), "b" | "d" | "f" | "jn")
+            {
                 context = format!("{recent}{}", recent_scripts(&result));
                 &context[context.len().saturating_sub(3)..]
             } else {
